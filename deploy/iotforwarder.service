@@ -1,0 +1,18 @@
+[Unit]
+Description=IoTForwarder Multi-Protocol Data Forwarder (TCP / UDP / HTTP / MQTT)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+WorkingDirectory=/opt/iotforwarder
+ExecStart=/opt/iotforwarder/IoTForwarder --config /opt/iotforwarder/config.json
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+# 纯无界面模式可取消下方注释（或在 config.json 中设置 webUi.enabled = false）
+# ExecStart=/opt/iotforwarder/IoTForwarder --config /opt/iotforwarder/config.json --no-web
+
+[Install]
+WantedBy=multi-user.target

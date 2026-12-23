@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>IoTForwarder 多协议数据转发网关</title>
+<style>
+  :root {
+    --bg: #f1f5f9; --card: #ffffff; --border: #e2e8f0; --text: #0f172a; --muted: #64748b;
+    --primary: #2563eb; --primary-hover: #1d4ed8; --danger: #dc2626; --success: #16a34a; --warn: #d97706;
+    --code-bg: #0f172a; --code-fg: #e2e8f0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+  header { background: #0f172a; color: #f8fafc; padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #94a3b8; display: inline-block; }
+  .dot.on { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+  .badge { background: #1e293b; color: #94a3b8; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-family: Consolas, monospace; }
+  .tabs { display: flex; gap: 6px; }
+  .tab { background: #1e293b; color: #cbd5e1; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .tab.active { background: var(--primary); color: #fff; font-weight: 600; }
+  .container { max-width: 1280px; margin: 14px auto; padding: 0 14px 30px; }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .stat-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .stat-label { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  .stat-val { font-size: 18px; font-weight: 700; }
+  .stat-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 10px; flex-wrap: wrap; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .field { display: flex; flex-direction: column; gap: 3px; min-width: 110px; }
+  .field.grow { flex: 1; min-width: 180px; }
+  .field label { font-size: 11px; color: var(--muted); }
+  input[type="text"], input[type="number"], input[type="password"], select, textarea {
+    border: 1px solid #cbd5e1; border-radius: 5px; padding: 6px 8px; font-size: 13px; background: #fff; color: var(--text); outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+  .chk { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; }
+  button { border: 1px solid #cbd5e1; background: #fff; color: var(--text); padding: 6px 12px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+  button:hover { background: #f8fafc; }
+  button.primary { background: var(--primary); border-color: var(--primary-hover); color: #fff; font-weight: 600; }
+  button.primary:hover { background: var(--primary-hover); }
+  button.danger { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
+  button.danger:hover { background: #fee2e2; }
+  button.sm { padding: 3px 8px; font-size: 12px; }
+  .rule-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; background: #fafcff; }
+  .section-box { background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin-top: 8px; }
+  .target-item { border: 1px dashed #cbd5e1; border-radius: 6px; padding: 10px; margin-top: 8px; background: #f8fafc; }
+  .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .pill.ok { background: #dcfce7; color: #166534; }
+  .pill.err { background: #fee2e2; color: #991b1b; }
+  .pill.off { background: #e2e8f0; color: #475569; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #f1f5f9; }
+  th { color: var(--muted); font-weight: 600; background: #f8fafc; }
+  .log-box { background: var(--code-bg); color: var(--code-fg); font-family: Consolas, "Courier New", monospace; font-size: 12px; height: 420px; overflow: auto; padding: 10px; border-radius: 6px; white-space: pre; line-height: 1.45; }
+  .log-WARN { color: #fbbf24; }
+  .log-ERROR { color: #f87171; }
+  .log-DATA { color: #38bdf8; }
+  .log-INFO { color: #cbd5e1; }
+  .toast { position: fixed; right: 20px; bottom: 20px; padding: 10px 16px; border-radius: 8px; color: #fff; font-weight: 500; box-shadow: 0 6px 20px rgba(0,0,0,.2); display: none; z-index: 999; max-width: 460px; }
+  .toast.ok { background: #15803d; }
+  .toast.err { background: #b91c1c; }
+  .hidden { display: none !important; }
+  .json-editor { width: 100%; min-height: 460px; font-family: Consolas, monospace; font-size: 12px; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 6px; }
+  .auth-bar { background: #fef3c7; border-bottom: 1px solid #fde68a; padding: 8px 20px; display: flex; gap: 8px; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span id="statusDot" class="dot"></span>
+    <span>IoTForwarder 多协议数据转发网关</span>
+    <span id="configPathBadge" class="badge">config.json</span>
+  </div>
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('config', this)">规则配置</button>
+    <button class="tab" onclick="switchTab('monitor', this)">运行监控与日志</button>
+    <button class="tab" onclick="switchTab('raw', this)">原始 JSON</button>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;">
+    <button onclick="reloadEngine()">热重载服务</button>
+    <button class="primary" onclick="saveAndApply()">保存并重启服务</button>
+  </div>
+</header>
+
+<div id="authBar" class="auth-bar hidden">
+  <span>需要访问令牌 (AccessToken)：</span>
+  <input id="tokenInput" type="password" placeholder="输入 AccessToken" style="width:220px" />
+  <button class="primary sm" onclick="applyToken()">确认</button>
+</div>
+
+<div class="container">
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">运行状态</div>
+      <div id="stRunning" class="stat-val">--</div>
+      <div id="stReload" class="stat-sub">--</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">活跃会话 / 累计连接</div>
+      <div class="stat-val"><span id="stActive">0</span> / <span id="stTotalConn">0</span></div>
+      <div class="stat-sub"><button class="sm" onclick="resetStats()">重置统计</button></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">入口 → 目标 流量</div>
+      <div id="stBytesIn" class="stat-val" style="color:#0284c7">0 B</div>
+      <div id="stRateIn" class="stat-sub">0 B/s</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">目标 → 入口 回传</div>
+      <div id="stBytesOut" class="stat-val" style="color:#059669">0 B</div>
+      <div id="stRateOut" class="stat-sub">0 B/s</div>
+    </div>
+  </div>
+
+  <!-- Tab 1: Visual Config -->
+  <div id="tab-config">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">全局设置（修改后点击右上角“保存并重启服务”生效）</span>
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="gWebEnabled" /> 启用 Web 配置端</label>
+        <div class="field"><label>Web 监听 IP</label><input type="text" id="gWebIp" list="localIpList" /></div>
+        <div class="field" style="width:90px"><label>Web 端口</label><input type="number" id="gWebPort" /></div>
+        <div class="field grow"><label>访问令牌 (留空不鉴权)</label><input type="text" id="gWebToken" placeholder="远程开放 0.0.0.0 时建议设置" /></div>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <label class="chk"><input type="checkbox" id="gLogPayload" /> 记录转发数据</label>
+        <label class="chk"><input type="checkbox" id="gHexDisplay" /> HEX 显示</label>
+        <label class="chk"><input type="checkbox" id="gLogToFile" /> 写入本地日志文件</label>
+        <div class="field" style="width:110px"><label>单包显示字节</label><input type="number" id="gMaxDisplay" /></div>
+        <div class="field" style="width:160px"><label>日志目录</label><input type="text" id="gLogDir" /></div>
+      </div>
+      <datalist id="localIpList"></datalist>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">转发规则列表（支持 TCP / UDP / HTTP / MQTT 任意互转与多目标广播）</span>
+        <button class="primary sm" onclick="addRule()">+ 新增转发规则</button>
+      </div>
+      <div id="rulesContainer"></div>
+    </div>
+  </div>
+
+  <!-- Tab 2: Monitor & Logs -->
+  <div id="tab-monitor" class="hidden">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">规则运行状态</span>
+      </div>
+      <table>
+        <thead><tr><th>规则名称</th><th>状态</th><th>入口</th><th>启用目标数</th><th>错误信息</th></tr></thead>
+        <tbody id="ruleStatusBody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">活跃会话列表</span>
+      </div>
+      <table>
+        <thead><tr><th>规则</th><th>会话</th><th>协议</th><th>远端地址</th><th>建立时间</th><th>入站流量</th><th>回传流量</th><th>操作</th></tr></thead>
+        <tbody id="sessionsBody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">实时日志</span>
+        <div class="row" style="margin:0">
+          <input type="text" id="logFilter" placeholder="按关键字过滤..." oninput="renderLogs()" style="width:180px" />
+          <label class="chk"><input type="checkbox" id="logAutoScroll" checked /> 自动滚动</label>
+          <button class="sm" id="pauseLogBtn" onclick="toggleLogPause()">暂停刷新</button>
+          <button class="sm" onclick="copyLogs()">复制日志</button>
+          <button class="sm danger" onclick="clearLogs()">清空</button>
+        </div>
+      </div>
+      <div id="logBox" class="log-box"></div>
+    </div>
+  </div>
+
+  <!-- Tab 3: Raw JSON -->
+  <div id="tab-raw" class="hidden">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">原始 config.json 编辑（直接编辑并保存自动重启服务）</span>
+        <button class="primary sm" onclick="saveRawJson()">保存 JSON 并重启服务</button>
+      </div>
+      <textarea id="rawJsonEditor" class="json-editor" spellcheck="false"></textarea>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let cfg = null;
+let logs = [];
+let logPaused = false;
+let sse = null;
+let authToken = localStorage.getItem('fwd_token') || '';
+
+function apiHeaders(json = true) {
+  const h = {};
+  if (json) h['Content-Type'] = 'application/json';
+  if (authToken) h['X-Access-Token'] = authToken;
+  return h;
+}
+
+async function apiFetch(url, opts = {}) {
+  opts.headers = Object.assign(apiHeaders(!!opts.body), opts.headers || {});
+  const res = await fetch(url, opts);
+  if (res.status === 401) {
+    document.getElementById('authBar').classList.remove('hidden');
+    throw new Error('需要有效的 AccessToken');
+  }
+  return res;
+}
+
+function applyToken() {
+  authToken = document.getElementById('tokenInput').value.trim();
+  localStorage.setItem('fwd_token', authToken);
+  document.getElementById('authBar').classList.add('hidden');
+  init();
+}
+
+function showToast(msg, ok = true) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast ' + (ok ? 'ok' : 'err');
+  t.style.display = 'block';
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => t.style.display = 'none', 4000);
+}
+
+function fmtBytes(b) {
+  if (b < 1024) return b + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(2) + ' KB';
+  if (b < 1073741824) return (b / 1048576).toFixed(2) + ' MB';
+  return (b / 1073741824).toFixed(2) + ' GB';
+}
+
+function switchTab(name, btn) {
+  ['config', 'monitor', 'raw'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== name));
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  if (name === 'raw' && cfg) {
+    syncGlobalFromUi();
+    document.getElementById('rawJsonEditor').value = JSON.stringify(cfg, null, 2);
+  }
+}
+
+async function loadConfig() {
+  const res = await apiFetch('/api/config');
+  const data = await res.json();
+  cfg = data.config;
+  document.getElementById('configPathBadge').textContent = data.configPath;
+  renderGlobal();
+  renderRules();
+  document.getElementById('rawJsonEditor').value = JSON.stringify(cfg, null, 2);
+}
+
+function renderGlobal() {
+  document.getElementById('gWebEnabled').checked = !!cfg.webUi.enabled;
+  document.getElementById('gWebIp').value = cfg.webUi.listenIp || '127.0.0.1';
+  document.getElementById('gWebPort').value = cfg.webUi.port || 16099;
+  document.getElementById('gWebToken').value = cfg.webUi.accessToken || '';
+  document.getElementById('gLogPayload').checked = !!cfg.logging.logPayload;
+  document.getElementById('gHexDisplay').checked = !!cfg.logging.hexDisplay;
+  document.getElementById('gLogToFile').checked = !!cfg.logging.logToFile;
+  document.getElementById('gMaxDisplay').value = cfg.logging.maxDisplayBytes || 256;
+  document.getElementById('gLogDir').value = cfg.logging.logDirectory || 'logs';
+}
+
+function syncGlobalFromUi() {
+  cfg.webUi.enabled = document.getElementById('gWebEnabled').checked;
+  cfg.webUi.listenIp = document.getElementById('gWebIp').value.trim();
+  cfg.webUi.port = parseInt(document.getElementById('gWebPort').value, 10) || 16099;
+  cfg.webUi.accessToken = document.getElementById('gWebToken').value.trim();
+  cfg.logging.logPayload = document.getElementById('gLogPayload').checked;
+  cfg.logging.hexDisplay = document.getElementById('gHexDisplay').checked;
+  cfg.logging.logToFile = document.getElementById('gLogToFile').checked;
+  cfg.logging.maxDisplayBytes = parseInt(document.getElementById('gMaxDisplay').value, 10) || 256;
+  cfg.logging.logDirectory = document.getElementById('gLogDir').value.trim() || 'logs';
+}
+
+function addRule() {
+  cfg.rules.push({
+    id: 'rule-' + Math.random().toString(36).slice(2, 8),
+    name: '新转发规则 #' + (cfg.rules.length + 1),
+    enabled: true,
+    source: {
+      protocol: 'TcpServer', listenIp: '0.0.0.0', port: 16000 + cfg.rules.length,
+      framing: 'None', idleTimeoutMs: 50, udpSessionTimeoutSec: 120,
+      httpPath: '/ingest', httpMethod: 'POST', httpWaitReplyMs: 0,
+      mqttBrokerHost: '127.0.0.1', mqttBrokerPort: 1883, mqttClientId: '', mqttUsername: '', mqttPassword: '', mqttUseTls: false,
+      mqttSubTopic: 'iot/up/#', mqttPubTopic: '', mqttQos: 0
+    },
+    targets: [newTargetObj()]
+  });
+  renderRules();
+}
+
+function newTargetObj() {
+  return {
+    id: 'tgt-' + Math.random().toString(36).slice(2, 8),
+    name: '目标服务',
+    enabled: true,
+    protocol: 'TcpClient',
+    allowReply: true,
+    payloadFormat: 'Raw',
+    host: '127.0.0.1', port: 16001,
+    connectTimeoutMs: 5000, writeTimeoutMs: 5000, queueCapacity: 256,
+    autoReconnect: true, reconnectIntervalMs: 3000,
+    httpUrl: 'http://127.0.0.1:8080/ingest', httpMethod: 'POST', httpHeaders: {},
+    mqttBrokerHost: '127.0.0.1', mqttBrokerPort: 1883, mqttClientId: '', mqttUsername: '', mqttPassword: '', mqttUseTls: false,
+    mqttPubTopic: 'iot/forward/{rule}', mqttSubTopic: '', mqttQos: 0, mqttRetain: false
+  };
+}
+
+function removeRule(idx) { cfg.rules.splice(idx, 1); renderRules(); }
+function addTarget(rIdx) { cfg.rules[rIdx].targets.push(newTargetObj()); renderRules(); }
+function removeTarget(rIdx, tIdx) { cfg.rules[rIdx].targets.splice(tIdx, 1); renderRules(); }
+
+function esc(v) { return String(v ?? '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
+
+function renderSourceFields(rIdx, s) {
+  const p = s.protocol;
+  let html = `<div class="row">
+    <div class="field"><label>入口协议</label>
+      <select onchange="cfg.rules[${rIdx}].source.protocol=this.value;renderRules()">
+        ${['TcpServer','Udp','HttpServer','Mqtt'].map(x => `<option value="${x}" ${p===x?'selected':''}>${x}</option>`).join('')}
+      </select>
+    </div>`;
+
+  if (p === 'TcpServer' || p === 'Udp' || p === 'HttpServer') {
+    html += `
+      <div class="field"><label>监听 IP</label><input type="text" list="localIpList" value="${esc(s.listenIp)}" onchange="cfg.rules[${rIdx}].source.listenIp=this.value" /></div>
+      <div class="field" style="width:95px"><label>监听端口</label><input type="number" value="${s.port}" onchange="cfg.rules[${rIdx}].source.port=+this.value" /></div>`;
+  }
+  if (p === 'TcpServer') {
+    html += `
+      <div class="field"><label>TCP 拆包模式</label>
+        <select onchange="cfg.rules[${rIdx}].source.framing=this.value">
+          <option value="None" ${s.framing==='None'?'selected':''}>透传 (None)</option>
+          <option value="Line" ${s.framing==='Line'?'selected':''}>按行 (\\n)</option>
+          <option value="IdleTimeout" ${s.framing==='IdleTimeout'?'selected':''}>空闲超时合包</option>
+        </select>
+      </div>
+      <div class="field" style="width:105px"><label>合包空闲(ms)</label><input type="number" value="${s.idleTimeoutMs||50}" onchange="cfg.rules[${rIdx}].source.idleTimeoutMs=+this.value" /></div>`;
+  }
+  if (p === 'Udp') {
+    html += `<div class="field" style="width:120px"><label>会话超时(秒)</label><input type="number" value="${s.udpSessionTimeoutSec||120}" onchange="cfg.rules[${rIdx}].source.udpSessionTimeoutSec=+this.value" /></div>`;
+  }
+  if (p === 'HttpServer') {
+    html += `
+      <div class="field"><label>HTTP 路径</label><input type="text" value="${esc(s.httpPath)}" onchange="cfg.rules[${rIdx}].source.httpPath=this.value" /></div>
+      <div class="field" style="width:90px"><label>Method</label>
+        <select onchange="cfg.rules[${rIdx}].source.httpMethod=this.value">
+          ${['POST','PUT','ANY'].map(m => `<option value="${m}" ${s.httpMethod===m?'selected':''}>${m}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field" style="width:130px"><label>等待回传(ms,0异步)</label><input type="number" value="${s.httpWaitReplyMs||0}" onchange="cfg.rules[${rIdx}].source.httpWaitReplyMs=+this.value" /></div>`;
+  }
+  if (p === 'Mqtt') {
+    html += `
+      <div class="field"><label>Broker 主机</label><input type="text" value="${esc(s.mqttBrokerHost)}" onchange="cfg.rules[${rIdx}].source.mqttBrokerHost=this.value" /></div>
+      <div class="field" style="width:85px"><label>端口</label><input type="number" value="${s.mqttBrokerPort||1883}" onchange="cfg.rules[${rIdx}].source.mqttBrokerPort=+this.value" /></div>
+      <div class="field grow"><label>订阅主题 (SubTopic)</label><input type="text" value="${esc(s.mqttSubTopic)}" onchange="cfg.rules[${rIdx}].source.mqttSubTopic=this.value" /></div>
+      <div class="field grow"><label>回传主题 (PubTopic,可选)</label><input type="text" value="${esc(s.mqttPubTopic)}" onchange="cfg.rules[${rIdx}].source.mqttPubTopic=this.value" /></div>
+      <div class="field" style="width:70px"><label>QoS</label><select onchange="cfg.rules[${rIdx}].source.mqttQos=+this.value">${[0,1,2].map(q=>`<option value="${q}" ${s.mqttQos===q?'selected':''}>${q}</option>`).join('')}</select></div>
+      <div class="field"><label>用户名</label><input type="text" value="${esc(s.mqttUsername)}" onchange="cfg.rules[${rIdx}].source.mqttUsername=this.value" /></div>
+      <div class="field"><label>密码</label><input type="password" value="${esc(s.mqttPassword)}" onchange="cfg.rules[${rIdx}].source.mqttPassword=this.value" /></div>
+      <label class="chk" style="margin-top:14px"><input type="checkbox" ${s.mqttUseTls?'checked':''} onchange="cfg.rules[${rIdx}].source.mqttUseTls=this.checked" /> TLS</label>`;
+  }
+  return html + '</div>';
+}
+
+function renderTargetFields(rIdx, tIdx, t) {
+  const p = t.protocol;
+  let html = `<div class="target-item">
+    <div class="row" style="justify-content:space-between">
+      <div class="row" style="margin:0">
+        <label class="chk"><input type="checkbox" ${t.enabled?'checked':''} onchange="cfg.rules[${rIdx}].targets[${tIdx}].enabled=this.checked" /> 启用</label>
+        <input type="text" value="${esc(t.name)}" placeholder="目标备注" style="width:150px" onchange="cfg.rules[${rIdx}].targets[${tIdx}].name=this.value" />
+        <select onchange="cfg.rules[${rIdx}].targets[${tIdx}].protocol=this.value;renderRules()">
+          ${['TcpClient','Udp','HttpWebhook','Mqtt'].map(x => `<option value="${x}" ${p===x?'selected':''}>${x}</option>`).join('')}
+        </select>
+        <label class="chk"><input type="checkbox" ${t.allowReply?'checked':''} onchange="cfg.rules[${rIdx}].targets[${tIdx}].allowReply=this.checked" /> 允许回传</label>
+        <select title="载荷格式" onchange="cfg.rules[${rIdx}].targets[${tIdx}].payloadFormat=this.value">
+          ${['Raw','HexText','Utf8Text','HexJson','Base64Json'].map(f => `<option value="${f}" ${t.payloadFormat===f?'selected':''}>格式: ${f}</option>`).join('')}
+        </select>
+      </div>
+      <button class="sm danger" onclick="removeTarget(${rIdx},${tIdx})">删除目标</button>
+    </div>
+    <div class="row" style="margin-top:6px;margin-bottom:0">`;
+
+  if (p === 'TcpClient' || p === 'Udp') {
+    html += `
+      <div class="field grow"><label>目标 IP / 主机</label><input type="text" value="${esc(t.host)}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].host=this.value" /></div>
+      <div class="field" style="width:95px"><label>目标端口</label><input type="number" value="${t.port}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].port=+this.value" /></div>
+      <div class="field" style="width:95px"><label>超时(ms)</label><input type="number" value="${t.connectTimeoutMs||5000}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].connectTimeoutMs=+this.value" /></div>
+      <div class="field" style="width:90px"><label>队列容量</label><input type="number" value="${t.queueCapacity||256}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].queueCapacity=+this.value" /></div>`;
+  }
+  if (p === 'HttpWebhook') {
+    html += `
+      <div class="field" style="width:85px"><label>Method</label>
+        <select onchange="cfg.rules[${rIdx}].targets[${tIdx}].httpMethod=this.value">
+          ${['POST','PUT','GET'].map(m => `<option value="${m}" ${t.httpMethod===m?'selected':''}>${m}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field grow"><label>目标 HTTP URL</label><input type="text" value="${esc(t.httpUrl)}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].httpUrl=this.value" /></div>
+      <div class="field" style="width:95px"><label>超时(ms)</label><input type="number" value="${t.writeTimeoutMs||5000}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].writeTimeoutMs=+this.value" /></div>`;
+  }
+  if (p === 'Mqtt') {
+    html += `
+      <div class="field"><label>Broker 主机</label><input type="text" value="${esc(t.mqttBrokerHost)}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttBrokerHost=this.value" /></div>
+      <div class="field" style="width:85px"><label>端口</label><input type="number" value="${t.mqttBrokerPort||1883}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttBrokerPort=+this.value" /></div>
+      <div class="field grow"><label>发布主题 (支持 {rule}/{session})</label><input type="text" value="${esc(t.mqttPubTopic)}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttPubTopic=this.value" /></div>
+      <div class="field grow"><label>回传订阅主题 (可选)</label><input type="text" value="${esc(t.mqttSubTopic)}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttSubTopic=this.value" /></div>
+      <div class="field" style="width:68px"><label>QoS</label><select onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttQos=+this.value">${[0,1,2].map(q=>`<option value="${q}" ${t.mqttQos===q?'selected':''}>${q}</option>`).join('')}</select></div>
+      <div class="field"><label>用户名</label><input type="text" value="${esc(t.mqttUsername)}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttUsername=this.value" /></div>
+      <div class="field"><label>密码</label><input type="password" value="${esc(t.mqttPassword)}" onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttPassword=this.value" /></div>
+      <label class="chk" style="margin-top:14px"><input type="checkbox" ${t.mqttRetain?'checked':''} onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttRetain=this.checked" /> Retain</label>
+      <label class="chk" style="margin-top:14px"><input type="checkbox" ${t.mqttUseTls?'checked':''} onchange="cfg.rules[${rIdx}].targets[${tIdx}].mqttUseTls=this.checked" /> TLS</label>`;
+  }
+  return html + '</div></div>';
+}
+
+function renderRules() {
+  const box = document.getElementById('rulesContainer');
+  if (!cfg.rules.length) {
+    box.innerHTML = '<div style="color:#64748b;padding:12px 0">暂无规则，点击右上角“+ 新增转发规则”。</div>';
+    return;
+  }
+  box.innerHTML = cfg.rules.map((r, rIdx) => `
+    <div class="rule-box">
+      <div class="row" style="justify-content:space-between;margin-bottom:6px">
+        <div class="row" style="margin:0">
+          <label class="chk"><input type="checkbox" ${r.enabled?'checked':''} onchange="cfg.rules[${rIdx}].enabled=this.checked" /> <strong>启用规则</strong></label>
+          <input type="text" value="${esc(r.name)}" style="width:220px;font-weight:600" onchange="cfg.rules[${rIdx}].name=this.value" />
+          <span class="badge">${esc(r.id)}</span>
+        </div>
+        <button class="sm danger" onclick="removeRule(${rIdx})">删除规则</button>
+      </div>
+      <div class="section-box">
+        <div style="font-weight:600;margin-bottom:6px;color:#334155">入口 (Source)</div>
+        ${renderSourceFields(rIdx, r.source)}
+      </div>
+      <div class="section-box">
+        <div class="card-head" style="margin-bottom:4px">
+          <span style="font-weight:600;color:#334155">输出目标 (Targets)</span>
+          <button class="sm" onclick="addTarget(${rIdx})">+ 添加目标</button>
+        </div>
+        ${r.targets.map((t, tIdx) => renderTargetFields(rIdx, tIdx, t)).join('')}
+      </div>
+    </div>
+  `).join('');
+}
+
+async function saveAndApply() {
+  syncGlobalFromUi();
+  await submitConfig(cfg);
+}
+
+async function saveRawJson() {
+  try {
+    const parsed = JSON.parse(document.getElementById('rawJsonEditor').value);
+    await submitConfig(parsed);
+    await loadConfig();
+  } catch (e) {
+    showToast('JSON 格式错误：' + e.message, false);
+  }
+}
+
+async function submitConfig(payload) {
+  try {
+    const res = await apiFetch('/api/config', { method: 'PUT', body: JSON.stringify(payload) });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast('保存失败：' + (data.errors || [data.error || '未知错误']).join('；'), false);
+      return;
+    }
+    showToast(data.message || '配置已保存并自动重启服务', true);
+    await refreshStatus();
+  } catch (e) {
+    showToast('请求失败：' + e.message, false);
+  }
+}
+
+async function reloadEngine() {
+  try {
+    const res = await apiFetch('/api/engine/reload', { method: 'POST' });
+    const data = await res.json();
+    showToast(res.ok ? data.message : (data.errors || ['重载失败']).join('；'), res.ok);
+    await loadConfig();
+    await refreshStatus();
+  } catch (e) { showToast(e.message, false); }
+}
+
+async function resetStats() {
+  await apiFetch('/api/stats/reset', { method: 'POST' });
+  await refreshStatus();
+}
+
+async function disconnectSession(ruleId, sessionKey) {
+  await apiFetch('/api/sessions/disconnect', { method: 'POST', body: JSON.stringify({ ruleId, sessionKey }) });
+  await refreshStatus();
+}
+
+async function refreshStatus() {
+  try {
+    const [stRes, sessRes] = await Promise.all([apiFetch('/api/status'), apiFetch('/api/sessions')]);
+    const stData = await stRes.json();
+    const sessions = await sessRes.json();
+    const eng = stData.engine;
+
+    const dl = document.getElementById('localIpList');
+    if (stData.localIps && dl.children.length === 0) {
+      dl.innerHTML = stData.localIps.map(ip => `<option value="${ip}">`).join('');
+    }
+
+    document.getElementById('statusDot').className = 'dot ' + (eng.isRunning ? 'on' : '');
+    document.getElementById('stRunning').textContent = eng.isRunning ? '运行中' : '已停止';
+    document.getElementById('stReload').textContent = eng.lastError ? ('异常: ' + eng.lastError) : ('最近重载: ' + (eng.lastReloadAt || '--'));
+    document.getElementById('stActive').textContent = eng.stats.activeSessions;
+    document.getElementById('stTotalConn').textContent = eng.stats.totalConnections;
+    document.getElementById('stBytesIn').textContent = fmtBytes(eng.stats.totalBytesIn);
+    document.getElementById('stBytesOut').textContent = fmtBytes(eng.stats.totalBytesOut);
+    document.getElementById('stRateIn').textContent = fmtBytes(eng.stats.bytesInPerSec) + '/s';
+    document.getElementById('stRateOut').textContent = fmtBytes(eng.stats.bytesOutPerSec) + '/s';
+
+    document.getElementById('ruleStatusBody').innerHTML = eng.rules.map(r => `
+      <tr>
+        <td><strong>${esc(r.name)}</strong></td>
+        <td>${!r.enabled ? '<span class="pill off">已禁用</span>' : r.running ? '<span class="pill ok">运行中</span>' : '<span class="pill err">启动失败</span>'}</td>
+        <td><code>${esc(r.sourceSummary)}</code></td>
+        <td>${r.targetCount}</td>
+        <td style="color:#dc2626">${esc(r.lastError || '')}</td>
+      </tr>`).join('');
+
+    document.getElementById('sessionsBody').innerHTML = sessions.length
+      ? sessions.map(s => `
+        <tr>
+          <td>${esc(s.ruleName)}</td>
+          <td><code>${esc(s.sessionKey)}</code></td>
+          <td>${esc(s.protocol)}</td>
+          <td>${esc(s.remoteEndPoint)}</td>
+          <td>${esc(s.connectedAt)}</td>
+          <td>${fmtBytes(s.bytesIn)}</td>
+          <td>${fmtBytes(s.bytesOut)}</td>
+          <td><button class="sm danger" onclick="disconnectSession('${esc(s.ruleId)}','${esc(s.sessionKey)}')">断开</button></td>
+        </tr>`).join('')
+      : '<tr><td colspan="8" style="color:#94a3b8;text-align:center">暂无活跃会话</td></tr>';
+  } catch {}
+}
+
+async function initLogs() {
+  const res = await apiFetch('/api/logs?limit=300');
+  logs = await res.json();
+  renderLogs();
+
+  if (sse) sse.close();
+  const q = authToken ? ('?token=' + encodeURIComponent(authToken)) : '';
+  sse = new EventSource('/api/logs/stream' + q);
+  sse.onmessage = (e) => {
+    const entry = JSON.parse(e.data);
+    logs.push(entry);
+    if (logs.length > 1000) logs.shift();
+    if (!logPaused) renderLogs();
+  };
+}
+
+function renderLogs() {
+  const kw = (document.getElementById('logFilter').value || '').toLowerCase();
+  const box = document.getElementById('logBox');
+  const list = kw ? logs.filter(l => (l.message + l.level + l.ruleId).toLowerCase().includes(kw)) : logs;
+  box.innerHTML = list.map(l => `<div class="log-${esc(l.level)}">[${esc(l.time)}] [${esc(l.level)}] ${esc(l.message)}</div>`).join('');
+  if (document.getElementById('logAutoScroll').checked) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+function toggleLogPause() {
+  logPaused = !logPaused;
+  document.getElementById('pauseLogBtn').textContent = logPaused ? '恢复刷新' : '暂停刷新';
+  if (!logPaused) renderLogs();
+}
+
+async function clearLogs() {
+  await apiFetch('/api/logs', { method: 'DELETE' });
+  logs = [];
+  renderLogs();
+}
+
+function copyLogs() {
+  const text = logs.map(l => `[${l.time}] [${l.level}] ${l.message}`).join('\n');
+  navigator.clipboard.writeText(text).then(() => showToast('已复制日志到剪贴板', true));
+}
+
+async function init() {
+  try {
+    await loadConfig();
+    await refreshStatus();
+    await initLogs();
+    if (!window._pollTimer) {
+      window._pollTimer = setInterval(refreshStatus, 1500);
+    }
+  } catch (e) {
+    showToast(e.message, false);
+  }
+}
+
+init();
+</script>
+</body>
+</html>
