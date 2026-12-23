@@ -6,7 +6,7 @@
 
 ## 一、核心特性
 
-- **多协议任意互转**：入口（Source）支持 `TcpServer` / `Udp` / `HttpServer` / `Mqtt`，输出目标（Target）支持 `TcpClient` / `Udp` / `HttpWebhook` / `Mqtt`，单条规则支持 **1 入口 → N 个不同协议目标** 同时转发。
+- **多协议任意互转**：入口（Source）支持 `TcpServer` / `Udp` / `HttpServer`（支持同端口多路径路由）/ `Mqtt`（客户端模式）/ `MqttBroker`（内置 MQTT 服务端模式），输出目标（Target）支持 `TcpClient` / `Udp` / `HttpWebhook` / `Mqtt`，单条规则支持 **1 入口 → N 个不同协议目标** 同时转发。
 - **双向回传与只读镜像**：每个目标独立配置 `allowReply`，可实现“主业务服双向通信 + 测试服/抓包服务只读镜像”，避免多目标回包冲突。
 - **故障隔离**：每个目标拥有独立有界发送队列（`Channel`）与写入超时，单个慢目标或断连目标不会阻塞其他正常目标及入口读取。
 - **纯配置文件驱动 + 自动热重载**：唯一配置源为 `config.json`。无论通过 Web 页面保存，还是在 Linux 下直接 `vim config.json`，程序都会先校验合法性，校验通过后自动平滑重启转发引擎；校验失败则保留旧配置继续运行。
@@ -83,8 +83,9 @@ chmod +x ./IoTForwarder
 | :--- | :--- | :--- |
 | **`TcpServer`** | `listenIp`, `port`, `framing`, `idleTimeoutMs` | `framing` 支持 `None`（透传）、`Line`（按 `\n` 拆包）、`IdleTimeout`（空闲 `idleTimeoutMs` 毫秒合并为一帧，适合二进制物联网报文转 HTTP/MQTT） |
 | **`Udp`** | `listenIp`, `port`, `udpSessionTimeoutSec` | 按远端 `IP:Port` 维护虚拟会话，超时无流量自动清理（默认 120 秒） |
-| **`HttpServer`** | `listenIp`, `port`, `httpPath`, `httpMethod`, `httpWaitReplyMs` | `httpMethod` 支持 `POST`/`PUT`/`ANY`；`httpWaitReplyMs = 0` 时立即返回 `202 Accepted`（异步转发）；`> 0` 时等待目标回传并作为 HTTP 响应返回（超时返回 `504`） |
-| **`Mqtt`** | `mqttBrokerHost`, `mqttBrokerPort`, `mqttSubTopic`, `mqttPubTopic`, `mqttQos`, `mqttUsername`, `mqttPassword`, `mqttUseTls` | 订阅 `mqttSubTopic` 作为入站数据；若配置了 `mqttPubTopic`，目标回传数据会发布到该主题 |
+| **`HttpServer`** | `listenIp`, `port`, `httpPath`, `httpMethod`, `httpWaitReplyMs` | **支持多条规则共用同一 `listenIp:port` 按不同 `httpPath` 分发**；`httpMethod` 支持 `POST`/`PUT`/`ANY`；`httpWaitReplyMs = 0` 时立即返回 `202 Accepted`（异步转发）；`> 0` 时等待目标回传并作为 HTTP 响应返回（超时返回 `504`） |
+| **`Mqtt`** | `mqttBrokerHost`, `mqttBrokerPort`, `mqttSubTopic`, `mqttPubTopic`, `mqttQos`, `mqttUsername`, `mqttPassword`, `mqttUseTls` | **MQTT 客户端模式**：连接外部 Broker（如 EMQX / Mosquitto）并订阅 `mqttSubTopic` 作为入站数据；若配置了 `mqttPubTopic`，目标回传数据会发布到该主题 |
+| **`MqttBroker`** | `listenIp`, `port`, `mqttSubTopic`, `mqttPubTopic`, `mqttQos`, `mqttUsername`, `mqttPassword` | **内置 MQTT 服务端模式**：直接在本机端口启动轻量 MQTT Broker，无需额外部署 Mosquitto/EMQX；匹配 `mqttSubTopic`（支持 `+`/`#` 通配符，留空为 `#`）的设备上报消息会自动转发到目标；配置 `mqttPubTopic`（支持 `{session}`/`{rule}`）可将目标回包下发给设备 |
 
 ### 3. 目标配置 (`rules[].targets[]`)
 

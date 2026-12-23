@@ -331,14 +331,21 @@ function esc(v) { return String(v ?? '').replace(/&/g,'&amp;').replace(/"/g,'&qu
 
 function renderSourceFields(rIdx, s) {
   const p = s.protocol;
+  const srcOptions = [
+    ['TcpServer', 'TcpServer (TCP 服务端)'],
+    ['Udp', 'Udp (UDP 监听)'],
+    ['HttpServer', 'HttpServer (HTTP 入口，支持同端口多路径)'],
+    ['Mqtt', 'Mqtt (MQTT 客户端订阅)'],
+    ['MqttBroker', 'MqttBroker (内置 MQTT 服务端)']
+  ];
   let html = `<div class="row">
     <div class="field"><label>入口协议</label>
       <select onchange="cfg.rules[${rIdx}].source.protocol=this.value;renderRules()">
-        ${['TcpServer','Udp','HttpServer','Mqtt'].map(x => `<option value="${x}" ${p===x?'selected':''}>${x}</option>`).join('')}
+        ${srcOptions.map(([val, label]) => `<option value="${val}" ${p===val?'selected':''}>${label}</option>`).join('')}
       </select>
     </div>`;
 
-  if (p === 'TcpServer' || p === 'Udp' || p === 'HttpServer') {
+  if (p === 'TcpServer' || p === 'Udp' || p === 'HttpServer' || p === 'MqttBroker') {
     html += `
       <div class="field"><label>监听 IP</label><input type="text" list="localIpList" value="${esc(s.listenIp)}" onchange="cfg.rules[${rIdx}].source.listenIp=this.value" /></div>
       <div class="field" style="width:95px"><label>监听端口</label><input type="number" value="${s.port}" onchange="cfg.rules[${rIdx}].source.port=+this.value" /></div>`;
@@ -377,6 +384,14 @@ function renderSourceFields(rIdx, s) {
       <div class="field"><label>用户名</label><input type="text" value="${esc(s.mqttUsername)}" onchange="cfg.rules[${rIdx}].source.mqttUsername=this.value" /></div>
       <div class="field"><label>密码</label><input type="password" value="${esc(s.mqttPassword)}" onchange="cfg.rules[${rIdx}].source.mqttPassword=this.value" /></div>
       <label class="chk" style="margin-top:14px"><input type="checkbox" ${s.mqttUseTls?'checked':''} onchange="cfg.rules[${rIdx}].source.mqttUseTls=this.checked" /> TLS</label>`;
+  }
+  if (p === 'MqttBroker') {
+    html += `
+      <div class="field grow"><label>转发主题过滤 (支持 +/#，留空为 #)</label><input type="text" value="${esc(s.mqttSubTopic||'#')}" onchange="cfg.rules[${rIdx}].source.mqttSubTopic=this.value" /></div>
+      <div class="field grow"><label>回传主题 (支持 {session}/{rule},可选)</label><input type="text" value="${esc(s.mqttPubTopic)}" onchange="cfg.rules[${rIdx}].source.mqttPubTopic=this.value" /></div>
+      <div class="field" style="width:70px"><label>QoS</label><select onchange="cfg.rules[${rIdx}].source.mqttQos=+this.value">${[0,1,2].map(q=>`<option value="${q}" ${s.mqttQos===q?'selected':''}>${q}</option>`).join('')}</select></div>
+      <div class="field"><label>鉴权用户名 (留空不校验)</label><input type="text" value="${esc(s.mqttUsername)}" onchange="cfg.rules[${rIdx}].source.mqttUsername=this.value" /></div>
+      <div class="field"><label>鉴权密码</label><input type="password" value="${esc(s.mqttPassword)}" onchange="cfg.rules[${rIdx}].source.mqttPassword=this.value" /></div>`;
   }
   return html + '</div>';
 }

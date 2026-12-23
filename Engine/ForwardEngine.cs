@@ -32,6 +32,7 @@ public sealed class ForwardEngine : IAsyncDisposable
     private readonly SemaphoreSlim _reloadLock = new(1, 1);
     private readonly List<RuleRunner> _runners = new();
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly HttpServerRegistry _httpServerRegistry;
     private readonly SessionTracker _tracker;
     private readonly LogHub _logs;
 
@@ -45,9 +46,14 @@ public sealed class ForwardEngine : IAsyncDisposable
     public SessionTracker Tracker => _tracker;
     public LogHub Logs => _logs;
 
-    public ForwardEngine(IHttpClientFactory httpClientFactory, SessionTracker tracker, LogHub logs)
+    public ForwardEngine(
+        IHttpClientFactory httpClientFactory,
+        HttpServerRegistry httpServerRegistry,
+        SessionTracker tracker,
+        LogHub logs)
     {
         _httpClientFactory = httpClientFactory;
+        _httpServerRegistry = httpServerRegistry;
         _tracker = tracker;
         _logs = logs;
     }
@@ -148,8 +154,9 @@ public sealed class ForwardEngine : IAsyncDisposable
         {
             SourceProtocol.TcpServer => new TcpServerSource(rule, _tracker, _logs),
             SourceProtocol.Udp => new UdpSource(rule, _tracker, _logs),
-            SourceProtocol.HttpServer => new HttpServerSource(rule, _tracker, _logs),
+            SourceProtocol.HttpServer => new HttpServerSource(rule, _httpServerRegistry, _tracker, _logs),
             SourceProtocol.Mqtt => new MqttSource(rule, _tracker, _logs),
+            SourceProtocol.MqttBroker => new MqttBrokerSource(rule, _tracker, _logs),
             _ => throw new NotSupportedException($"不支持的入口协议: {rule.Source.Protocol}")
         };
 

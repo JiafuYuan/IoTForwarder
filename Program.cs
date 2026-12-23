@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using IoTForwarder.Config;
 using IoTForwarder.Engine;
+using IoTForwarder.Protocols.Http;
 
 var configPath = Path.Combine(AppContext.BaseDirectory, "config.json");
 var forceNoWeb = false;
@@ -45,6 +46,7 @@ if (!webEnabled)
         .ConfigureServices(services =>
         {
             services.AddHttpClient("ForwarderHttp");
+            services.AddSingleton<HttpServerRegistry>();
             services.AddSingleton(configStore);
             services.AddSingleton<LogHub>();
             services.AddSingleton<SessionTracker>();
@@ -83,6 +85,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 builder.Services.AddHttpClient("ForwarderHttp");
+builder.Services.AddSingleton<HttpServerRegistry>();
 builder.Services.AddSingleton(configStore);
 builder.Services.AddSingleton<LogHub>();
 builder.Services.AddSingleton<SessionTracker>();

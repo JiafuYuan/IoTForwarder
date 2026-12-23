@@ -8,7 +8,8 @@ public enum SourceProtocol
     TcpServer,
     Udp,
     HttpServer,
-    Mqtt
+    Mqtt,
+    MqttBroker
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -229,7 +230,8 @@ public sealed class SourceEndpointConfig
         SourceProtocol.TcpServer => $"TCP {ListenIp}:{Port}",
         SourceProtocol.Udp => $"UDP {ListenIp}:{Port}",
         SourceProtocol.HttpServer => $"HTTP {ListenIp}:{Port}{HttpPath} [{HttpMethod}]",
-        SourceProtocol.Mqtt => $"MQTT {MqttBrokerHost}:{MqttBrokerPort} sub:{MqttSubTopic}",
+        SourceProtocol.Mqtt => $"MQTT Client {MqttBrokerHost}:{MqttBrokerPort} sub:{MqttSubTopic}",
+        SourceProtocol.MqttBroker => $"MQTT Broker {ListenIp}:{Port} filter:{(string.IsNullOrWhiteSpace(MqttSubTopic) ? "#" : MqttSubTopic)}",
         _ => Protocol.ToString()
     };
 }

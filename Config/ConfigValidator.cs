@@ -98,19 +98,36 @@ public static class ConfigValidator
 
             case SourceProtocol.HttpServer:
                 ValidateListenAddress(src.ListenIp, src.Port, prefix, errors);
-                if (usedTcpPorts.TryGetValue(src.Port, out var owner) && !owner.StartsWith("HTTP:", StringComparison.Ordinal))
+                var httpKey = $"HTTP:{src.ListenIp}:{src.Port}";
+                if (usedTcpPorts.TryGetValue(src.Port, out var owner) && owner != httpKey)
                 {
-                    errors.Add($"{prefix}: HTTP 端口 {src.Port} 与 {owner} 冲突。");
+                    errors.Add($"{prefix}: HTTP 端口 {src.Port} 与 {owner} 冲突（同端口多路径规则需使用相同的监听 IP）。");
                 }
                 else
                 {
-                    usedTcpPorts[src.Port] = $"HTTP:{src.Port}";
+                    usedTcpPorts[src.Port] = httpKey;
                 }
 
-                var routeKey = $"{src.Port}|{src.HttpMethod}|{src.HttpPath}";
+                var routeKey = $"{src.ListenIp}:{src.Port}|{src.HttpMethod}|{src.HttpPath}";
                 if (!usedHttpEndpoints.Add(routeKey))
                 {
-                    errors.Add($"{prefix}: HTTP 入口 {src.Port} {src.HttpMethod} {src.HttpPath} 重复。");
+                    errors.Add($"{prefix}: HTTP 入口 {src.ListenIp}:{src.Port} {src.HttpMethod} {src.HttpPath} 重复。");
+                }
+                break;
+
+            case SourceProtocol.MqttBroker:
+                ValidateListenAddress(src.ListenIp, src.Port, prefix, errors);
+                if (usedTcpPorts.TryGetValue(src.Port, out var brokerOwner))
+                {
+                    errors.Add($"{prefix}: MQTT Broker 端口 {src.Port} 与 {brokerOwner} 冲突。");
+                }
+                else
+                {
+                    usedTcpPorts[src.Port] = prefix;
+                }
+                if (src.MqttQos is < 0 or > 2)
+                {
+                    errors.Add($"{prefix}: MQTT QoS 必须为 0、1 或 2。");
                 }
                 break;
 
