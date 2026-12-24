@@ -124,7 +124,7 @@ public sealed class HttpServerSource : IProtocolSource
                     context.Response.ContentType = "application/octet-stream";
                     await context.Response.Body.WriteAsync(reply, context.RequestAborted).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (!context.RequestAborted.IsCancellationRequested)
                 {
                     context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
                     await context.Response.WriteAsJsonAsync(new

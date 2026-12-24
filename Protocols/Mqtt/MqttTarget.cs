@@ -35,7 +35,7 @@ public sealed class MqttTarget : IProtocolTarget
     {
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _client.ApplicationMessageReceivedAsync += OnReplyMessageAsync;
-        _monitorTask = Task.Run(() => MaintainConnectionLoopAsync(_cts.Token), _cts.Token);
+        _monitorTask = MaintainConnectionLoopAsync(_cts.Token);
         return Task.CompletedTask;
     }
 
@@ -48,14 +48,13 @@ public sealed class MqttTarget : IProtocolTarget
             try { _cts.Cancel(); } catch { }
         }
 
-        if (_client.IsConnected)
-        {
-            try { await _client.DisconnectAsync(cancellationToken: ct).ConfigureAwait(false); } catch { }
-        }
-
         if (_monitorTask != null)
         {
             try { await _monitorTask.ConfigureAwait(false); } catch { }
+        }
+        if (_client.IsConnected)
+        {
+            try { await _client.DisconnectAsync(cancellationToken: ct).ConfigureAwait(false); } catch { }
         }
 
         _cts?.Dispose();
@@ -98,7 +97,8 @@ public sealed class MqttTarget : IProtocolTarget
         var builder = new MqttClientOptionsBuilder()
             .WithTcpServer(_config.MqttBrokerHost, _config.MqttBrokerPort)
             .WithClientId(clientId)
-            .WithCleanSession();
+            .WithCleanSession()
+            .WithTimeout(TimeSpan.FromMilliseconds(_config.ConnectTimeoutMs));
 
         if (!string.IsNullOrEmpty(_config.MqttUsername))
         {
@@ -136,6 +136,11 @@ public sealed class MqttTarget : IProtocolTarget
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
+                // Retry subscriptions after a successful connection followed by a failed subscribe.
+                if (_client.IsConnected)
+                {
+                    try { await _client.DisconnectAsync(cancellationToken: ct).ConfigureAwait(false); } catch { }
+                }
                 _logs.Warn($"[{_rule.Name}] MQTT 目标 [{_config.Name}] 连接失败，{reconnectMs}ms 后重试: {ex.Message}", _rule.Id);
             }
 

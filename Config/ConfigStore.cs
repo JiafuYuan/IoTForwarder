@@ -14,9 +14,12 @@ public sealed class ConfigStore : IDisposable
     };
 
     private readonly object _sync = new();
+    private readonly SemaphoreSlim _changeLock = new(1, 1);
     private FileSystemWatcher? _watcher;
     private Timer? _debounceTimer;
     private string _lastHash = string.Empty;
+    private long _revision;
+    private bool _disposed;
 
     public string ConfigPath { get; }
     public ForwarderConfig Current { get; private set; }
@@ -26,10 +29,12 @@ public sealed class ConfigStore : IDisposable
     public ConfigStore(string configPath)
     {
         ConfigPath = Path.GetFullPath(configPath);
-        Current = LoadOrCreate();
+        Current = LoadOrCreate(validate: false);
     }
 
-    public ForwarderConfig LoadOrCreate()
+    public ForwarderConfig LoadOrCreate() => LoadOrCreate(validate: true);
+
+    private ForwarderConfig LoadOrCreate(bool validate)
     {
         lock (_sync)
         {
@@ -44,9 +49,15 @@ public sealed class ConfigStore : IDisposable
 
             var json = File.ReadAllText(ConfigPath, Encoding.UTF8);
             var cfg = JsonSerializer.Deserialize<ForwarderConfig>(json, JsonOptions)
-                      ?? ForwarderConfig.CreateDefault();
+                      ?? throw new JsonException("配置文件必须包含 JSON 对象。");
             cfg.Normalize();
+            if (validate)
+            {
+                var errors = ConfigValidator.Validate(cfg);
+                if (errors.Count > 0) throw new InvalidOperationException(string.Join(" | ", errors));
+            }
             _lastHash = ComputeHash(json);
+            _revision++;
             Current = cfg;
             return cfg;
         }
@@ -72,91 +83,112 @@ public sealed class ConfigStore : IDisposable
 
     public void StartWatching()
     {
-        var dir = Path.GetDirectoryName(ConfigPath);
-        var fileName = Path.GetFileName(ConfigPath);
-        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(fileName))
+        lock (_sync)
         {
-            return;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_watcher != null) return;
+            var dir = Path.GetDirectoryName(ConfigPath);
+            var fileName = Path.GetFileName(ConfigPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(fileName)) return;
+
+            Directory.CreateDirectory(dir);
+            _debounceTimer = new Timer(_ => _ = HandleFileChangedAsync(), null, Timeout.Infinite, Timeout.Infinite);
+
+            _watcher = new FileSystemWatcher(dir, fileName)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                EnableRaisingEvents = false
+            };
+
+            _watcher.Changed += OnWatcherEvent;
+            _watcher.Created += OnWatcherEvent;
+            _watcher.Renamed += OnWatcherEvent;
+            _watcher.EnableRaisingEvents = true;
         }
-
-        Directory.CreateDirectory(dir);
-
-        _watcher = new FileSystemWatcher(dir, fileName)
-        {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
-            EnableRaisingEvents = true
-        };
-
-        _watcher.Changed += OnWatcherEvent;
-        _watcher.Created += OnWatcherEvent;
-        _watcher.Renamed += OnWatcherEvent;
     }
 
     private void OnWatcherEvent(object sender, FileSystemEventArgs e)
     {
-        _debounceTimer?.Dispose();
-        _debounceTimer = new Timer(_ => _ = HandleFileChangedAsync(), null, 400, Timeout.Infinite);
+        lock (_sync)
+        {
+            if (!_disposed) _debounceTimer?.Change(400, Timeout.Infinite);
+        }
     }
 
     private async Task HandleFileChangedAsync()
     {
-        ForwarderConfig? loaded = null;
-        for (var attempt = 0; attempt < 3; attempt++)
+        await _changeLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            try
+            ForwarderConfig? loaded = null;
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                if (!File.Exists(ConfigPath))
+                try
                 {
-                    return;
-                }
-
-                var json = await File.ReadAllTextAsync(ConfigPath, Encoding.UTF8).ConfigureAwait(false);
-                var hash = ComputeHash(json);
-                lock (_sync)
-                {
-                    if (hash == _lastHash)
+                    long revision;
+                    lock (_sync)
                     {
+                        if (_disposed) return;
+                        revision = _revision;
+                    }
+                    if (!File.Exists(ConfigPath)) return;
+
+                    var json = await File.ReadAllTextAsync(ConfigPath, Encoding.UTF8).ConfigureAwait(false);
+                    var hash = ComputeHash(json);
+                    lock (_sync)
+                    {
+                        if (hash == _lastHash) return;
+                    }
+
+                    var cfg = JsonSerializer.Deserialize<ForwarderConfig>(json, JsonOptions);
+                    if (cfg == null) return;
+
+                    cfg.Normalize();
+                    var errors = ConfigValidator.Validate(cfg);
+                    if (errors.Count > 0)
+                    {
+                        Console.Error.WriteLine($"[ConfigStore] 检测到配置文件变更，但校验失败（保持旧配置运行）：{string.Join(" | ", errors)}");
                         return;
                     }
-                }
 
-                var cfg = JsonSerializer.Deserialize<ForwarderConfig>(json, JsonOptions);
-                if (cfg == null)
+                    lock (_sync)
+                    {
+                        if (_disposed || revision != _revision) return;
+                        _lastHash = hash;
+                        Current = cfg;
+                        _revision++;
+                    }
+
+                    loaded = cfg;
+                    break;
+                }
+                catch (IOException)
                 {
+                    await Task.Delay(150).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[ConfigStore] 解析配置文件失败（保持旧配置运行）：{ex.Message}");
                     return;
                 }
-
-                cfg.Normalize();
-                var errors = ConfigValidator.Validate(cfg);
-                if (errors.Count > 0)
-                {
-                    Console.Error.WriteLine($"[ConfigStore] 检测到配置文件变更，但校验失败（保持旧配置运行）：{string.Join(" | ", errors)}");
-                    return;
-                }
-
-                lock (_sync)
-                {
-                    _lastHash = hash;
-                    Current = cfg;
-                }
-
-                loaded = cfg;
-                break;
             }
-            catch (IOException)
+
+            var handlers = ConfigFileChanged;
+            if (loaded != null && handlers != null)
             {
-                await Task.Delay(150).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[ConfigStore] 解析配置文件失败（保持旧配置运行）：{ex.Message}");
-                return;
+                foreach (Func<ForwarderConfig, Task> handler in handlers.GetInvocationList())
+                {
+                    await handler(loaded).ConfigureAwait(false);
+                }
             }
         }
-
-        if (loaded != null && ConfigFileChanged != null)
+        catch (Exception ex)
         {
-            await ConfigFileChanged.Invoke(loaded).ConfigureAwait(false);
+            Console.Error.WriteLine($"[ConfigStore] 配置热重载失败：{ex.Message}");
+        }
+        finally
+        {
+            _changeLock.Release();
         }
     }
 
@@ -173,6 +205,7 @@ public sealed class ConfigStore : IDisposable
         File.WriteAllText(tmpPath, json, new UTF8Encoding(false));
         File.Move(tmpPath, ConfigPath, overwrite: true);
         _lastHash = ComputeHash(json);
+        _revision++;
     }
 
     private static string ComputeHash(string text)
@@ -183,7 +216,13 @@ public sealed class ConfigStore : IDisposable
 
     public void Dispose()
     {
-        _debounceTimer?.Dispose();
-        _watcher?.Dispose();
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _debounceTimer?.Dispose();
+            _watcher?.Dispose();
+        }
+        _changeLock.Dispose();
     }
 }

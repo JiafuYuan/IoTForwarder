@@ -15,7 +15,9 @@ public sealed class TcpClientTarget : IProtocolTarget
         public NetworkStream Stream { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
         public CancellationTokenSource Cts { get; }
+        public CancellationToken Token { get; }
         private int _closed;
+        private int _disposed;
 
         public bool IsAlive => Volatile.Read(ref _closed) == 0;
 
@@ -25,6 +27,7 @@ public sealed class TcpClientTarget : IProtocolTarget
             Client = client;
             Stream = client.GetStream();
             Cts = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+            Token = Cts.Token;
         }
 
         public void Close()
@@ -36,10 +39,11 @@ public sealed class TcpClientTarget : IProtocolTarget
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             Close();
             Client.Dispose();
             Cts.Dispose();
-            WriteLock.Dispose();
+            // Socket shutdown can race with a writer releasing this managed lock.
         }
     }
 
@@ -49,7 +53,7 @@ public sealed class TcpClientTarget : IProtocolTarget
     private readonly TargetEndpointConfig _config;
     private readonly LogHub _logs;
     private readonly ConcurrentDictionary<string, UpstreamConn> _connections = new();
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _connectLocks = new();
+    private readonly SemaphoreSlim _connectLock = new(1, 1);
     private CancellationTokenSource? _cts;
 
     public string TargetId => _config.Id;
@@ -72,37 +76,37 @@ public sealed class TcpClientTarget : IProtocolTarget
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken ct)
+    public async Task StopAsync(CancellationToken ct)
     {
         if (_cts != null)
         {
             try { _cts.Cancel(); } catch { }
         }
 
-        foreach (var kvp in _connections)
+        await _connectLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            if (_connections.TryRemove(kvp.Key, out var conn))
+            foreach (var kvp in _connections)
             {
-                conn.Dispose();
+                if (_connections.TryRemove(kvp.Key, out var conn))
+                {
+                    conn.Dispose();
+                }
             }
         }
-
-        foreach (var kvp in _connectLocks)
+        finally
         {
-            if (_connectLocks.TryRemove(kvp.Key, out var sem))
-            {
-                sem.Dispose();
-            }
+            _connectLock.Release();
         }
 
         _cts?.Dispose();
         _cts = null;
-        return Task.CompletedTask;
     }
 
     public async Task SendAsync(ForwardMessage message, CancellationToken ct)
     {
-        var token = _cts?.Token ?? ct;
+        using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(_cts?.Token ?? ct, ct);
+        var token = sendCts.Token;
         var conn = await GetOrConnectAsync(message.SessionKey, token).ConfigureAwait(false);
         if (conn == null) return;
 
@@ -129,17 +133,20 @@ public sealed class TcpClientTarget : IProtocolTarget
         }
     }
 
-    public Task NotifySessionClosedAsync(string sessionKey)
+    public async Task NotifySessionClosedAsync(string sessionKey)
     {
-        if (_connections.TryRemove(sessionKey, out var conn))
+        await _connectLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            conn.Dispose();
+            if (_connections.TryRemove(sessionKey, out var conn))
+            {
+                conn.Dispose();
+            }
         }
-        if (_connectLocks.TryRemove(sessionKey, out var sem))
+        finally
         {
-            sem.Dispose();
+            _connectLock.Release();
         }
-        return Task.CompletedTask;
     }
 
     private async Task<UpstreamConn?> GetOrConnectAsync(string sessionKey, CancellationToken ct)
@@ -149,10 +156,10 @@ public sealed class TcpClientTarget : IProtocolTarget
             return existing;
         }
 
-        var sem = _connectLocks.GetOrAdd(sessionKey, _ => new SemaphoreSlim(1, 1));
-        await sem.WaitAsync(ct).ConfigureAwait(false);
+        await _connectLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ct.ThrowIfCancellationRequested();
             if (_connections.TryGetValue(sessionKey, out existing) && existing.IsAlive)
             {
                 return existing;
@@ -175,20 +182,20 @@ public sealed class TcpClientTarget : IProtocolTarget
                 return null;
             }
 
-            var conn = new UpstreamConn(sessionKey, client, ct);
+            var conn = new UpstreamConn(sessionKey, client, _cts?.Token ?? ct);
             _connections[sessionKey] = conn;
             _logs.Info($"[{_rule.Name}] 会话 {sessionKey} 已连接 TCP 目标 [{_config.Name}] ({_config.Host}:{_config.Port})", _rule.Id);
 
             if (_config.AllowReply)
             {
-                _ = Task.Run(() => ReadRepliesLoopAsync(conn), conn.Cts.Token);
+                _ = ReadRepliesLoopAsync(conn);
             }
 
             return conn;
         }
         finally
         {
-            sem.Release();
+            _connectLock.Release();
         }
     }
 
@@ -197,7 +204,7 @@ public sealed class TcpClientTarget : IProtocolTarget
         var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
         try
         {
-            var ct = conn.Cts.Token;
+            var ct = conn.Token;
             while (!ct.IsCancellationRequested && conn.IsAlive)
             {
                 var bytesRead = await conn.Stream.ReadAsync(buffer.AsMemory(0, BufferSize), ct).ConfigureAwait(false);
@@ -231,10 +238,8 @@ public sealed class TcpClientTarget : IProtocolTarget
 
     private void RemoveAndDispose(string sessionKey, UpstreamConn conn)
     {
-        if (_connections.TryGetValue(sessionKey, out var current) && ReferenceEquals(current, conn))
-        {
-            _connections.TryRemove(sessionKey, out _);
-        }
+        ((ICollection<KeyValuePair<string, UpstreamConn>>)_connections)
+            .Remove(new KeyValuePair<string, UpstreamConn>(sessionKey, conn));
         conn.Dispose();
     }
 

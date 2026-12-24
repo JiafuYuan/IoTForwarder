@@ -120,6 +120,7 @@ public sealed class ForwarderConfig
         for (var i = 0; i < Rules.Count; i++)
         {
             var rule = Rules[i];
+            if (rule == null) continue;
             if (string.IsNullOrWhiteSpace(rule.Id))
             {
                 rule.Id = $"rule-{Guid.NewGuid():N}"[..13];
@@ -131,9 +132,10 @@ public sealed class ForwarderConfig
 
             rule.Source ??= new SourceEndpointConfig();
             rule.Source.ListenIp = string.IsNullOrWhiteSpace(rule.Source.ListenIp) ? "0.0.0.0" : rule.Source.ListenIp.Trim();
-            rule.Source.HttpPath = string.IsNullOrWhiteSpace(rule.Source.HttpPath)
+            var httpPath = rule.Source.HttpPath?.Trim();
+            rule.Source.HttpPath = string.IsNullOrEmpty(httpPath)
                 ? "/ingest"
-                : (rule.Source.HttpPath.StartsWith('/') ? rule.Source.HttpPath.Trim() : "/" + rule.Source.HttpPath.Trim());
+                : (httpPath.StartsWith('/') ? httpPath : "/" + httpPath);
             rule.Source.HttpMethod = string.IsNullOrWhiteSpace(rule.Source.HttpMethod) ? "POST" : rule.Source.HttpMethod.Trim().ToUpperInvariant();
             rule.Source.MqttBrokerHost = rule.Source.MqttBrokerHost?.Trim() ?? string.Empty;
             rule.Source.MqttSubTopic = rule.Source.MqttSubTopic?.Trim() ?? string.Empty;
@@ -144,6 +146,7 @@ public sealed class ForwarderConfig
             for (var j = 0; j < rule.Targets.Count; j++)
             {
                 var target = rule.Targets[j];
+                if (target == null) continue;
                 if (string.IsNullOrWhiteSpace(target.Id))
                 {
                     target.Id = $"target-{Guid.NewGuid():N}"[..15];

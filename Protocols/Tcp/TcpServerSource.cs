@@ -36,6 +36,7 @@ public sealed class TcpServerSource : IProtocolSource
         public TcpClient Client { get; }
         public NetworkStream Stream { get; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
+        public Task ReadTask { get; set; } = Task.CompletedTask;
         private int _closed;
 
         public ClientSession(string sessionKey, string remoteEndPoint, TcpClient client)
@@ -56,7 +57,7 @@ public sealed class TcpServerSource : IProtocolSource
         {
             Close();
             Client.Dispose();
-            WriteLock.Dispose();
+            // Replies may still be unwinding after the socket is closed.
         }
     }
 
@@ -103,23 +104,17 @@ public sealed class TcpServerSource : IProtocolSource
 
         try { _listener?.Stop(); } catch { }
 
-        foreach (var kvp in _clients)
-        {
-            kvp.Value.Close();
-        }
-
         if (_acceptTask != null)
         {
             try { await _acceptTask.ConfigureAwait(false); } catch { }
         }
 
-        foreach (var kvp in _clients)
+        var sessions = _clients.Values.ToArray();
+        foreach (var session in sessions)
         {
-            if (_clients.TryRemove(kvp.Key, out var session))
-            {
-                session.Dispose();
-            }
+            session.Close();
         }
+        await Task.WhenAll(sessions.Select(session => session.ReadTask)).ConfigureAwait(false);
 
         _cts?.Dispose();
         _cts = null;
@@ -206,7 +201,7 @@ public sealed class TcpServerSource : IProtocolSource
             _tracker.Register(_rule.Id, _rule.Name, sessionKey, "TCP", remote, () => DisconnectSessionAsync(sessionKey));
             _logs.Info($"[{_rule.Name}] 新 TCP 连接 {sessionKey}: {remote}", _rule.Id);
 
-            _ = Task.Run(() => ReadLoopAsync(session, ct), ct);
+            session.ReadTask = ReadLoopAsync(session, ct);
         }
     }
 
@@ -260,10 +255,15 @@ public sealed class TcpServerSource : IProtocolSource
                 }
                 else if (framing == TcpFramingMode.Line)
                 {
-                    for (var i = 0; i < bytesRead; i++)
+                    var offset = 0;
+                    while (offset < bytesRead)
                     {
-                        accumulator.WriteByte(buffer[i]);
-                        if (buffer[i] == (byte)'\n' || accumulator.Length >= MaxFrameBytes)
+                        var available = Math.Min(bytesRead - offset, MaxFrameBytes - (int)accumulator.Length);
+                        var newline = Array.IndexOf(buffer, (byte)'\n', offset, available);
+                        var count = newline >= 0 ? newline - offset + 1 : available;
+                        accumulator.Write(buffer, offset, count);
+                        offset += count;
+                        if (newline >= 0 || accumulator.Length >= MaxFrameBytes)
                         {
                             await EmitPayloadAsync(session, accumulator.ToArray()).ConfigureAwait(false);
                             accumulator.SetLength(0);
@@ -291,7 +291,6 @@ public sealed class TcpServerSource : IProtocolSource
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
-            _clients.TryRemove(session.SessionKey, out _);
             _tracker.Unregister(_rule.Id, session.SessionKey);
             session.Dispose();
 
@@ -300,6 +299,7 @@ public sealed class TcpServerSource : IProtocolSource
             {
                 try { await SessionClosed.Invoke(session.SessionKey).ConfigureAwait(false); } catch { }
             }
+            _clients.TryRemove(session.SessionKey, out _);
         }
     }
 

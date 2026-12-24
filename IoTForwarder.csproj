@@ -6,7 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>IoTForwarder</AssemblyName>
     <RootNamespace>IoTForwarder</RootNamespace>
+    <Version>1.0.1</Version>
     <ServerGarbageCollection>false</ServerGarbageCollection>
+    <DefaultItemExcludes>$(DefaultItemExcludes);publish/**;logs/**;config.json</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

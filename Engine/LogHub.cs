@@ -9,21 +9,23 @@ public sealed record LogEntry(long Seq, string Time, string Level, string RuleId
 
 public sealed class LogHub : IDisposable
 {
+    private sealed record FileLogLine(string Path, string Text);
     private readonly object _ringLock = new();
     private readonly Queue<LogEntry> _ring = new();
     private readonly ConcurrentDictionary<Guid, Channel<LogEntry>> _subscribers = new();
-    private readonly Channel<string> _fileChannel;
+    private readonly Channel<FileLogLine> _fileChannel;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _fileWriterTask;
 
     private long _seq;
+    private int _disposed;
     private volatile int _maxMemoryLogs = 1000;
     private volatile bool _logToFile = true;
     private volatile string _logDir = Path.Combine(AppContext.BaseDirectory, "logs");
 
     public LogHub()
     {
-        _fileChannel = Channel.CreateBounded<string>(new BoundedChannelOptions(4096)
+        _fileChannel = Channel.CreateBounded<FileLogLine>(new BoundedChannelOptions(4096)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true
@@ -55,6 +57,7 @@ public sealed class LogHub : IDisposable
 
     public void Write(string level, string message, string ruleId = "")
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         var now = DateTime.Now;
         var entry = new LogEntry(
             Interlocked.Increment(ref _seq),
@@ -80,7 +83,8 @@ public sealed class LogHub : IDisposable
 
         if (_logToFile)
         {
-            _fileChannel.Writer.TryWrite(line);
+            var file = Path.Combine(_logDir, $"forwarder-{now:yyyyMMdd}.log");
+            _fileChannel.Writer.TryWrite(new FileLogLine(file, line));
         }
 
         foreach (var kvp in _subscribers)
@@ -119,6 +123,7 @@ public sealed class LogHub : IDisposable
             SingleReader = true
         });
         _subscribers[id] = ch;
+        if (Volatile.Read(ref _disposed) != 0) Unsubscribe(id);
         return (id, ch.Reader);
     }
 
@@ -132,20 +137,39 @@ public sealed class LogHub : IDisposable
 
     private async Task FileWriteLoopAsync(CancellationToken ct)
     {
+        StreamWriter? writer = null;
+        string? currentPath = null;
         try
         {
-            await foreach (var line in _fileChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            while (await _fileChannel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
             {
                 try
                 {
-                    var dir = _logDir;
-                    Directory.CreateDirectory(dir);
-                    var file = Path.Combine(dir, $"forwarder-{DateTime.Now:yyyyMMdd}.log");
-                    await File.AppendAllTextAsync(file, line + Environment.NewLine, Encoding.UTF8, ct).ConfigureAwait(false);
+                    var batchSize = 0;
+                    while (batchSize++ < 256 && _fileChannel.Reader.TryRead(out var line))
+                    {
+                        if (writer == null || currentPath != line.Path)
+                        {
+                            if (writer != null) await writer.DisposeAsync().ConfigureAwait(false);
+                            writer = null;
+                            Directory.CreateDirectory(Path.GetDirectoryName(line.Path)!);
+                            var stream = new FileStream(line.Path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite,
+                                16384, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                            writer = new StreamWriter(stream, new UTF8Encoding(false));
+                            currentPath = line.Path;
+                        }
+                        await writer.WriteLineAsync(line.Text.AsMemory(), ct).ConfigureAwait(false);
+                    }
+                    if (writer != null) await writer.FlushAsync(ct).ConfigureAwait(false);
                 }
                 catch
                 {
                     // Ignore file write errors to never impact forwarding.
+                    if (writer != null)
+                    {
+                        try { await writer.DisposeAsync().ConfigureAwait(false); } catch { }
+                        writer = null;
+                    }
                 }
             }
         }
@@ -153,13 +177,32 @@ public sealed class LogHub : IDisposable
         {
             // Normal shutdown.
         }
+        finally
+        {
+            if (writer != null)
+            {
+                try { await writer.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+        }
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _fileChannel.Writer.TryComplete();
-        _cts.Cancel();
-        try { _fileWriterTask.Wait(1000); } catch { }
-        _cts.Dispose();
+        foreach (var subscriber in _subscribers.Keys) Unsubscribe(subscriber);
+        try
+        {
+            if (!_fileWriterTask.Wait(2000)) _cts.Cancel();
+        }
+        catch { }
+        if (_fileWriterTask.IsCompleted)
+        {
+            _cts.Dispose();
+        }
+        else
+        {
+            _ = _fileWriterTask.ContinueWith(_ => _cts.Dispose(), TaskScheduler.Default);
+        }
     }
 }

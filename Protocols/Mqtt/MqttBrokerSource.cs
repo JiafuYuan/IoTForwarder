@@ -28,6 +28,7 @@ public sealed class MqttBrokerSource : IProtocolSource
 
     public async Task StartAsync(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var src = _rule.Source;
         var ip = IPAddress.Parse(src.ListenIp);
 
@@ -112,24 +113,35 @@ public sealed class MqttBrokerSource : IProtocolSource
             await handler.Invoke(msg).ConfigureAwait(false);
         };
 
-        await server.StartAsync().ConfigureAwait(false);
+        try
+        {
+            await server.StartAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            server.Dispose();
+            throw;
+        }
         _server = server;
     }
 
     public async Task StopAsync(CancellationToken ct)
     {
-        if (_server != null)
+        var server = Interlocked.Exchange(ref _server, null);
+        if (server != null)
         {
             try
             {
-                await _server.StopAsync().ConfigureAwait(false);
-                _server.Dispose();
+                await server.StopAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _logs.Warn($"[{_rule.Name}] MQTT Broker 关闭异常: {ex.Message}", _rule.Id);
             }
-            _server = null;
+            finally
+            {
+                server.Dispose();
+            }
         }
     }
 
@@ -148,6 +160,7 @@ public sealed class MqttBrokerSource : IProtocolSource
 
         var topic = pubTopic
             .Replace("{session}", sessionKey, StringComparison.OrdinalIgnoreCase)
+            .Replace("{ruleId}", _rule.Id, StringComparison.OrdinalIgnoreCase)
             .Replace("{rule}", _rule.Id, StringComparison.OrdinalIgnoreCase);
 
         var msg = new MqttApplicationMessageBuilder()

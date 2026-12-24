@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 namespace IoTForwarder.Engine;
 
@@ -39,7 +40,7 @@ public sealed class SessionTracker
         public long BytesOut;
     }
 
-    private readonly ConcurrentDictionary<string, SessionRecord> _sessions = new();
+    private readonly ConcurrentDictionary<(string RuleId, string SessionKey), SessionRecord> _sessions = new();
     private long _totalConnections;
     private long _totalBytesIn;
     private long _totalBytesOut;
@@ -47,11 +48,11 @@ public sealed class SessionTracker
     private readonly object _rateLock = new();
     private long _lastSampleIn;
     private long _lastSampleOut;
-    private DateTime _lastSampleAt = DateTime.UtcNow;
+    private long _lastSampleAt = Stopwatch.GetTimestamp();
     private double _rateIn;
     private double _rateOut;
 
-    private static string CompositeKey(string ruleId, string sessionKey) => $"{ruleId}::{sessionKey}";
+    private static (string RuleId, string SessionKey) CompositeKey(string ruleId, string sessionKey) => (ruleId, sessionKey);
 
     public void Register(
         string ruleId,
@@ -127,28 +128,27 @@ public sealed class SessionTracker
 
     public void ResetTotals()
     {
-        Interlocked.Exchange(ref _totalConnections, 0);
-        Interlocked.Exchange(ref _totalBytesIn, 0);
-        Interlocked.Exchange(ref _totalBytesOut, 0);
         lock (_rateLock)
         {
+            Interlocked.Exchange(ref _totalConnections, 0);
+            Interlocked.Exchange(ref _totalBytesIn, 0);
+            Interlocked.Exchange(ref _totalBytesOut, 0);
             _lastSampleIn = 0;
             _lastSampleOut = 0;
             _rateIn = 0;
             _rateOut = 0;
-            _lastSampleAt = DateTime.UtcNow;
+            _lastSampleAt = Stopwatch.GetTimestamp();
         }
     }
 
     public StatsSnapshot GetStats()
     {
-        var totalIn = Interlocked.Read(ref _totalBytesIn);
-        var totalOut = Interlocked.Read(ref _totalBytesOut);
-
         lock (_rateLock)
         {
-            var now = DateTime.UtcNow;
-            var elapsed = (now - _lastSampleAt).TotalSeconds;
+            var totalIn = Interlocked.Read(ref _totalBytesIn);
+            var totalOut = Interlocked.Read(ref _totalBytesOut);
+            var now = Stopwatch.GetTimestamp();
+            var elapsed = Stopwatch.GetElapsedTime(_lastSampleAt, now).TotalSeconds;
             if (elapsed >= 0.5)
             {
                 _rateIn = Math.Max(0, (totalIn - _lastSampleIn) / elapsed);

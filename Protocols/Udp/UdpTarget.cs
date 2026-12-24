@@ -13,16 +13,21 @@ public sealed class UdpTarget : IProtocolTarget
         public string SessionKey { get; }
         public UdpClient Client { get; }
         public CancellationTokenSource Cts { get; }
+        public CancellationToken Token { get; }
+        private int _disposed;
 
-        public UdpChannel(string sessionKey, CancellationToken parentToken)
+        public UdpChannel(string sessionKey, IPEndPoint endpoint, CancellationToken parentToken)
         {
             SessionKey = sessionKey;
-            Client = new UdpClient(0);
+            Client = new UdpClient(endpoint.AddressFamily);
+            Client.Connect(endpoint);
             Cts = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+            Token = Cts.Token;
         }
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             try { Cts.Cancel(); } catch { }
             try { Client.Close(); } catch { }
             Client.Dispose();
@@ -79,24 +84,30 @@ public sealed class UdpTarget : IProtocolTarget
 
     public async Task SendAsync(ForwardMessage message, CancellationToken ct)
     {
-        var token = _cts?.Token ?? ct;
+        using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(_cts?.Token ?? ct, ct);
+        sendCts.CancelAfter(_config.WriteTimeoutMs);
+        var token = sendCts.Token;
         var ep = _targetEndPoint ?? await ResolveTargetAsync(token).ConfigureAwait(false);
         _targetEndPoint = ep;
 
-        var channel = _channels.GetOrAdd(message.SessionKey, key =>
+        if (!_channels.TryGetValue(message.SessionKey, out var channel))
         {
-            var ch = new UdpChannel(key, token);
-            if (_config.AllowReply)
+            var created = new UdpChannel(message.SessionKey, ep, _cts?.Token ?? ct);
+            channel = _channels.GetOrAdd(message.SessionKey, created);
+            if (!ReferenceEquals(channel, created))
             {
-                _ = Task.Run(() => ReceiveRepliesLoopAsync(ch), ch.Cts.Token);
+                created.Dispose();
             }
-            return ch;
-        });
+            else if (_config.AllowReply)
+            {
+                _ = ReceiveRepliesLoopAsync(channel);
+            }
+        }
 
         var (body, _) = PayloadCodec.EncodeForTarget(message, _config.PayloadFormat);
         if (body.Length == 0) return;
 
-        await channel.Client.SendAsync(body, ep, token).ConfigureAwait(false);
+        await channel.Client.SendAsync(body, token).ConfigureAwait(false);
     }
 
     public Task NotifySessionClosedAsync(string sessionKey)
@@ -116,13 +127,17 @@ public sealed class UdpTarget : IProtocolTarget
         }
 
         var addresses = await Dns.GetHostAddressesAsync(_config.Host, ct).ConfigureAwait(false);
+        if (addresses.Length == 0)
+        {
+            throw new SocketException((int)SocketError.HostNotFound);
+        }
         var ipv4 = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses[0];
         return new IPEndPoint(ipv4, _config.Port);
     }
 
     private async Task ReceiveRepliesLoopAsync(UdpChannel channel)
     {
-        var ct = channel.Cts.Token;
+        var ct = channel.Token;
         while (!ct.IsCancellationRequested)
         {
             try

@@ -36,6 +36,9 @@ function control(model, key, title, type = 'text', options = {}) {
   const input = document.createElement(type === 'select' ? 'select' : 'input');
   if (type === 'select') {
     for (const value of options) input.add(new Option(protocolNames[value] || value, value));
+    if (model[key] != null && ![...input.options].some(option => option.value === String(model[key]))) {
+      input.add(new Option(model[key], model[key]));
+    }
   } else {
     input.type = type;
     if (type === 'number') input.required = true;
@@ -88,7 +91,8 @@ function endpoint(model, source) {
       definitions.push(['httpPath', 'HTTP 路径'], ['httpMethod', '请求方法', 'select', ['POST', 'PUT', 'ANY']],
         ['httpWaitReplyMs', '等待回传 (ms，0 为异步)', 'number', { min: 0 }]);
     } else if (kind === 'HttpWebhook') {
-      definitions.push(['httpUrl', '目标 HTTP URL'], ['httpMethod', '请求方法', 'select', ['POST', 'PUT', 'GET']]);
+      definitions.push(['httpUrl', '目标 HTTP URL', 'url'],
+        ['httpMethod', '请求方法', 'select', ['POST', 'PUT', 'GET', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']]);
     } else if (kind === 'Mqtt' || kind === 'MqttBroker') {
       if (kind === 'Mqtt') {
         definitions.push(['mqttBrokerHost', 'Broker 主机'], ['mqttBrokerPort', 'Broker 端口', 'number', portRange],

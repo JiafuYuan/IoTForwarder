@@ -30,7 +30,9 @@ public sealed class EngineStatusSnapshot
 public sealed class ForwardEngine : IAsyncDisposable
 {
     private readonly SemaphoreSlim _reloadLock = new(1, 1);
+    private readonly object _statusLock = new();
     private readonly List<RuleRunner> _runners = new();
+    private readonly Dictionary<string, string> _ruleErrors = new(StringComparer.OrdinalIgnoreCase);
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly HttpServerRegistry _httpServerRegistry;
     private readonly SessionTracker _tracker;
@@ -68,7 +70,7 @@ public sealed class ForwardEngine : IAsyncDisposable
             if (errors.Count > 0)
             {
                 var msg = string.Join("；", errors);
-                _lastError = msg;
+                lock (_statusLock) _lastError = msg;
                 _logs.Error($"配置校验失败，取消重启：{msg}");
                 throw new InvalidOperationException(msg);
             }
@@ -76,7 +78,11 @@ public sealed class ForwardEngine : IAsyncDisposable
             _logs.Info("正在重启转发引擎以应用新配置...");
             await StopInternalAsync().ConfigureAwait(false);
 
-            _activeConfig = config;
+            lock (_statusLock)
+            {
+                _activeConfig = config;
+                _ruleErrors.Clear();
+            }
             _logs.Configure(config.Logging);
 
             _engineCts = new CancellationTokenSource();
@@ -84,22 +90,31 @@ public sealed class ForwardEngine : IAsyncDisposable
 
             foreach (var rule in config.Rules.Where(r => r.Enabled))
             {
+                RuleRunner? runner = null;
                 try
                 {
-                    var runner = BuildRunner(rule);
+                    runner = await BuildRunnerAsync(rule).ConfigureAwait(false);
                     await runner.StartAsync(_engineCts.Token).ConfigureAwait(false);
-                    _runners.Add(runner);
+                    lock (_statusLock) _runners.Add(runner);
                 }
                 catch (Exception ex)
                 {
                     startErrors.Add($"[{rule.Name}] {ex.Message}");
+                    lock (_statusLock) _ruleErrors[rule.Id] = ex.Message;
+                    if (runner != null)
+                    {
+                        try { await runner.DisposeAsync().ConfigureAwait(false); } catch { }
+                    }
                 }
             }
 
-            IsRunning = true;
-            _startedAt ??= DateTime.Now;
-            _lastReloadAt = DateTime.Now;
-            _lastError = startErrors.Count > 0 ? string.Join("；", startErrors) : null;
+            lock (_statusLock)
+            {
+                IsRunning = true;
+                _startedAt ??= DateTime.Now;
+                _lastReloadAt = DateTime.Now;
+                _lastError = startErrors.Count > 0 ? string.Join("；", startErrors) : null;
+            }
 
             _logs.Info($"转发引擎已就绪：已运行 {_runners.Count}/{config.Rules.Count(r => r.Enabled)} 条启用规则。");
         }
@@ -125,13 +140,18 @@ public sealed class ForwardEngine : IAsyncDisposable
 
     private async Task StopInternalAsync()
     {
-        IsRunning = false;
+        RuleRunner[] runners;
+        lock (_statusLock)
+        {
+            IsRunning = false;
+            runners = _runners.ToArray();
+        }
         if (_engineCts != null)
         {
             try { _engineCts.Cancel(); } catch { }
         }
 
-        foreach (var runner in _runners)
+        foreach (var runner in runners)
         {
             try
             {
@@ -143,12 +163,12 @@ public sealed class ForwardEngine : IAsyncDisposable
             }
         }
 
-        _runners.Clear();
+        lock (_statusLock) _runners.Clear();
         _engineCts?.Dispose();
         _engineCts = null;
     }
 
-    private RuleRunner BuildRunner(ForwardRuleConfig rule)
+    private async Task<RuleRunner> BuildRunnerAsync(ForwardRuleConfig rule)
     {
         IProtocolSource source = rule.Source.Protocol switch
         {
@@ -161,49 +181,64 @@ public sealed class ForwardEngine : IAsyncDisposable
         };
 
         var targets = new List<IProtocolTarget>();
-        foreach (var t in rule.Targets.Where(x => x.Enabled))
+        try
         {
-            IProtocolTarget target = t.Protocol switch
+            foreach (var t in rule.Targets.Where(x => x.Enabled))
             {
-                TargetProtocol.TcpClient => new TcpClientTarget(rule, t, _logs),
-                TargetProtocol.Udp => new UdpTarget(rule, t, _logs),
-                TargetProtocol.HttpWebhook => new HttpWebhookTarget(rule, t, _httpClientFactory, _logs),
-                TargetProtocol.Mqtt => new MqttTarget(rule, t, _logs),
-                _ => throw new NotSupportedException($"不支持的目标协议: {t.Protocol}")
-            };
-            targets.Add(target);
-        }
+                IProtocolTarget target = t.Protocol switch
+                {
+                    TargetProtocol.TcpClient => new TcpClientTarget(rule, t, _logs),
+                    TargetProtocol.Udp => new UdpTarget(rule, t, _logs),
+                    TargetProtocol.HttpWebhook => new HttpWebhookTarget(rule, t, _httpClientFactory, _logs),
+                    TargetProtocol.Mqtt => new MqttTarget(rule, t, _logs),
+                    _ => throw new NotSupportedException($"不支持的目标协议: {t.Protocol}")
+                };
+                targets.Add(target);
+            }
 
-        return new RuleRunner(rule, source, targets, _tracker, _logs, () => _activeConfig.Logging);
+            return new RuleRunner(rule, source, targets, _tracker, _logs, () => _activeConfig.Logging);
+        }
+        catch
+        {
+            foreach (var target in targets)
+            {
+                try { await target.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+            try { await source.DisposeAsync().ConfigureAwait(false); } catch { }
+            throw;
+        }
     }
 
     public EngineStatusSnapshot GetStatusSnapshot()
     {
-        var runnerMap = _runners.ToDictionary(r => r.RuleId, StringComparer.OrdinalIgnoreCase);
-        var ruleStatuses = _activeConfig.Rules.Select(r =>
+        lock (_statusLock)
         {
-            runnerMap.TryGetValue(r.Id, out var runner);
-            return new RuleStatusSnapshot
+            var runnerMap = _runners.ToDictionary(r => r.RuleId, StringComparer.OrdinalIgnoreCase);
+            var ruleStatuses = _activeConfig.Rules.Where(r => r != null).Select(r =>
             {
-                Id = r.Id,
-                Name = r.Name,
-                Enabled = r.Enabled,
-                Running = runner?.IsRunning == true,
-                SourceSummary = r.Source.Summary,
-                TargetCount = r.Targets.Count(t => t.Enabled),
-                LastError = runner?.LastError
-            };
-        }).ToList();
+                runnerMap.TryGetValue(r.Id, out var runner);
+                return new RuleStatusSnapshot
+                {
+                    Id = r.Id,
+                    Name = r.Name,
+                    Enabled = r.Enabled,
+                    Running = runner?.IsRunning == true,
+                    SourceSummary = r.Source.Summary,
+                    TargetCount = r.Targets.Count(t => t != null && t.Enabled),
+                    LastError = runner?.LastError ?? _ruleErrors.GetValueOrDefault(r.Id)
+                };
+            }).ToList();
 
-        return new EngineStatusSnapshot
-        {
-            IsRunning = IsRunning,
-            StartedAt = _startedAt?.ToString("yyyy-MM-dd HH:mm:ss"),
-            LastReloadAt = _lastReloadAt?.ToString("yyyy-MM-dd HH:mm:ss"),
-            LastError = _lastError,
-            Stats = _tracker.GetStats(),
-            Rules = ruleStatuses
-        };
+            return new EngineStatusSnapshot
+            {
+                IsRunning = IsRunning,
+                StartedAt = _startedAt?.ToString("yyyy-MM-dd HH:mm:ss"),
+                LastReloadAt = _lastReloadAt?.ToString("yyyy-MM-dd HH:mm:ss"),
+                LastError = _lastError,
+                Stats = _tracker.GetStats(),
+                Rules = ruleStatuses
+            };
+        }
     }
 
     public async ValueTask DisposeAsync()

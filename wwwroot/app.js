@@ -19,7 +19,9 @@ async function api(path, method = 'GET', payload) {
   const headers = {};
   if (token) headers['X-Access-Token'] = token;
   if (payload) headers['Content-Type'] = 'application/json';
-  const response = await fetch('/api/' + path, { method, headers, body: JSON.stringify(payload) });
+  const response = await fetch('/api/' + path, {
+    method, headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(60000)
+  });
   if (response.status === 401) {
     stream?.close();
     if (!$('auth').open) $('auth').showModal();
@@ -298,37 +300,67 @@ $('sessions').onclick = event => {
 let logs = [];
 let paused = null;
 let logTimer;
+let logGeneration = 0;
+const logLimit = 1000;
+
+function readLog(event) {
+  try {
+    const entry = JSON.parse(event.data);
+    return Number.isSafeInteger(entry?.seq) && typeof entry.message === 'string' ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+function appendLog(entry) {
+  logs.push(entry);
+  if (logs.length > logLimit) logs.splice(0, logs.length - logLimit);
+  if (!logTimer && !document.hidden) {
+    logTimer = setTimeout(() => {
+      logTimer = null;
+      renderLogs();
+    }, 200);
+  }
+}
+
 function connectLogs() {
+  stream?.close();
   const query = token ? '?token=' + encodeURIComponent(token) : '';
   const source = new EventSource('/api/logs/stream' + query);
   stream = source;
   source.onopen = async () => {
+    if (source !== stream) return;
+    const request = ++logGeneration;
     $('streamStatus').textContent = '日志流已连接';
     // Subscribe before reading the backlog. Merge events received during that request by sequence.
     const pending = [];
+    source.onmessage = event => {
+      const entry = readLog(event);
+      if (!entry || source !== stream || request !== logGeneration) return;
+      pending.push(entry);
+      if (pending.length > logLimit) pending.shift();
+      appendLog(entry);
+    };
     try {
-      source.onmessage = event => pending.push(JSON.parse(event.data));
-      const history = await api('logs?limit=1000');
-      if (source !== stream) return;
+      const history = await api('logs?limit=' + logLimit);
+      if (source !== stream || request !== logGeneration) return;
       const unique = new Map([...history, ...pending].map(entry => [entry.seq, entry]));
-      logs = [...unique.values()];
+      logs = [...unique.values()].sort((left, right) => left.seq - right.seq).slice(-logLimit);
       renderLogs();
     } catch (error) {
-      toast(error.message);
+      if (source === stream && request === logGeneration) toast(error.message);
     } finally {
-      source.onmessage = event => {
-        logs.push(JSON.parse(event.data));
-        if (logs.length > 1000) logs.shift();
-        if (!logTimer && !document.hidden) {
-          logTimer = setTimeout(() => {
-            logTimer = null;
-            renderLogs();
-          }, 200);
-        }
-      };
+      if (source === stream && request === logGeneration) {
+        source.onmessage = event => {
+          const entry = readLog(event);
+          if (entry && source === stream && request === logGeneration) appendLog(entry);
+        };
+      }
     }
   };
-  source.onerror = () => $('streamStatus').textContent = '日志流连接中断，正在重连';
+  source.onerror = () => {
+    if (source === stream) $('streamStatus').textContent = '日志流连接中断，正在重连';
+  };
 }
 
 function filteredLogs() {
@@ -374,9 +406,11 @@ $('clear').onclick = async () => {
   if (!confirm('清空网关内存中的所有日志？')) return;
   try {
     await api('logs', 'DELETE');
+    logGeneration++;
     logs = [];
     if (paused) paused = [];
     renderLogs();
+    connectLogs();
   } catch (error) {
     toast(error.message);
   }

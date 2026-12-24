@@ -33,20 +33,36 @@ public static class ConfigValidator
 
         foreach (var rule in config.Rules)
         {
+            if (rule == null)
+            {
+                errors.Add("规则列表不能包含 null。");
+                continue;
+            }
             if (!ruleIds.Add(rule.Id))
             {
                 errors.Add($"存在重复的规则 ID: {rule.Id}");
             }
 
+            var prefix = $"规则 [{rule.Name}]";
+            var targetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var target in rule.Targets)
+            {
+                if (target == null)
+                {
+                    errors.Add($"{prefix}: 目标列表不能包含 null。");
+                }
+                else if (!targetIds.Add(target.Id))
+                {
+                    errors.Add($"{prefix}: 存在重复的目标 ID: {target.Id}");
+                }
+            }
             if (!rule.Enabled)
             {
                 continue;
             }
 
-            var prefix = $"规则 [{rule.Name}]";
             ValidateSource(rule, prefix, usedTcpPorts, usedUdpPorts, usedHttpEndpoints, errors);
-
-            var enabledTargets = rule.Targets.Where(t => t.Enabled).ToList();
+            var enabledTargets = rule.Targets.Where(t => t != null && t.Enabled).ToList();
             if (enabledTargets.Count == 0)
             {
                 errors.Add($"{prefix}: 至少需要启用一个输出目标。");
@@ -70,6 +86,23 @@ public static class ConfigValidator
         List<string> errors)
     {
         var src = rule.Source;
+        if (!Enum.IsDefined(src.Protocol))
+        {
+            errors.Add($"{prefix}: 入口协议无效。");
+        }
+        if (src.Protocol == SourceProtocol.TcpServer
+            && (!Enum.IsDefined(src.Framing) || (src.Framing == TcpFramingMode.IdleTimeout && src.IdleTimeoutMs <= 0)))
+        {
+            errors.Add($"{prefix}: TCP 分帧模式无效或空闲分帧超时必须大于 0。");
+        }
+        if (src.Protocol == SourceProtocol.Udp && src.UdpSessionTimeoutSec <= 0)
+        {
+            errors.Add($"{prefix}: UDP 会话超时必须大于 0 秒。");
+        }
+        if (src.Protocol == SourceProtocol.HttpServer && src.HttpWaitReplyMs < 0)
+        {
+            errors.Add($"{prefix}: HTTP 等待回包时间不能小于 0。");
+        }
         switch (src.Protocol)
         {
             case SourceProtocol.TcpServer:
@@ -158,6 +191,14 @@ public static class ConfigValidator
         string prefix,
         List<string> errors)
     {
+        if (!Enum.IsDefined(target.Protocol))
+        {
+            errors.Add($"{prefix}: 输出协议无效。");
+        }
+        if (!Enum.IsDefined(target.PayloadFormat))
+        {
+            errors.Add($"{prefix}: 载荷格式无效。");
+        }
         switch (target.Protocol)
         {
             case TargetProtocol.TcpClient:

@@ -1,4 +1,3 @@
-using System.Buffers;
 using MQTTnet;
 using MQTTnet.Client;
 using MQTTnet.Protocol;
@@ -35,27 +34,28 @@ public sealed class MqttSource : IProtocolSource
         _sessionKey = $"mqtt-{_rule.Id}";
 
         _client.ApplicationMessageReceivedAsync += OnMessageReceivedAsync;
-        _monitorTask = Task.Run(() => MaintainConnectionLoopAsync(_cts.Token), _cts.Token);
+        _client.DisconnectedAsync += OnDisconnectedAsync;
+        _monitorTask = MaintainConnectionLoopAsync(_cts.Token);
         return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken ct)
     {
         _client.ApplicationMessageReceivedAsync -= OnMessageReceivedAsync;
+        _client.DisconnectedAsync -= OnDisconnectedAsync;
 
         if (_cts != null)
         {
             try { _cts.Cancel(); } catch { }
         }
 
-        if (_client.IsConnected)
-        {
-            try { await _client.DisconnectAsync(cancellationToken: ct).ConfigureAwait(false); } catch { }
-        }
-
         if (_monitorTask != null)
         {
             try { await _monitorTask.ConfigureAwait(false); } catch { }
+        }
+        if (_client.IsConnected)
+        {
+            try { await _client.DisconnectAsync(cancellationToken: ct).ConfigureAwait(false); } catch { }
         }
 
         _tracker.Unregister(_rule.Id, _sessionKey);
@@ -82,7 +82,10 @@ public sealed class MqttSource : IProtocolSource
         }
 
         var msg = new MqttApplicationMessageBuilder()
-            .WithTopic(pubTopic.Replace("{session}", sessionKey, StringComparison.OrdinalIgnoreCase))
+            .WithTopic(pubTopic
+                .Replace("{session}", sessionKey, StringComparison.OrdinalIgnoreCase)
+                .Replace("{rule}", _rule.Id, StringComparison.OrdinalIgnoreCase)
+                .Replace("{ruleId}", _rule.Id, StringComparison.OrdinalIgnoreCase))
             .WithPayload(payload.ToArray())
             .WithQualityOfServiceLevel(ToQos(_rule.Source.MqttQos))
             .Build();
@@ -141,6 +144,11 @@ public sealed class MqttSource : IProtocolSource
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
+                // Retry subscriptions after a successful connection followed by a failed subscribe.
+                if (_client.IsConnected)
+                {
+                    try { await _client.DisconnectAsync(cancellationToken: ct).ConfigureAwait(false); } catch { }
+                }
                 _tracker.Unregister(_rule.Id, _sessionKey);
                 _logs.Warn($"[{_rule.Name}] MQTT 入口连接失败，3秒后重试: {ex.Message}", _rule.Id);
             }
@@ -151,6 +159,12 @@ public sealed class MqttSource : IProtocolSource
             }
             catch (OperationCanceledException) { break; }
         }
+    }
+
+    private Task OnDisconnectedAsync(MqttClientDisconnectedEventArgs args)
+    {
+        _tracker.Unregister(_rule.Id, _sessionKey);
+        return Task.CompletedTask;
     }
 
     private async Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs e)

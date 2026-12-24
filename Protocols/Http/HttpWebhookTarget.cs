@@ -36,7 +36,7 @@ public sealed class HttpWebhookTarget : IProtocolTarget
 
     public async Task SendAsync(ForwardMessage message, CancellationToken ct)
     {
-        var client = _httpClientFactory.CreateClient("ForwarderHttp");
+        using var client = _httpClientFactory.CreateClient("ForwarderHttp");
         var method = new HttpMethod(string.IsNullOrWhiteSpace(_config.HttpMethod) ? "POST" : _config.HttpMethod);
 
         var (body, contentType) = PayloadCodec.EncodeForTarget(message, _config.PayloadFormat);
@@ -57,14 +57,17 @@ public sealed class HttpWebhookTarget : IProtocolTarget
         {
             if (!string.IsNullOrWhiteSpace(header.Key))
             {
-                request.Headers.TryAddWithoutValidation(header.Key, header.Value ?? string.Empty);
+                if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value ?? string.Empty))
+                {
+                    request.Content?.Headers.TryAddWithoutValidation(header.Key, header.Value ?? string.Empty);
+                }
             }
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(_config.WriteTimeoutMs);
 
-        using var response = await client.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             _logs.Warn($"[{_rule.Name}] HTTP 目标 [{_config.Name}] 返回状态码 {(int)response.StatusCode} ({response.ReasonPhrase})", _rule.Id);

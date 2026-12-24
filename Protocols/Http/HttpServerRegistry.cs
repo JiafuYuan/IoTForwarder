@@ -60,8 +60,6 @@ public sealed class HttpServerRegistry : IAsyncDisposable
     public async Task UnregisterRouteAsync(string listenIp, int port, string ruleId, CancellationToken ct)
     {
         var key = HostKey(listenIp, port);
-        SharedHost? toStop = null;
-
         await _lock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -71,26 +69,20 @@ public sealed class HttpServerRegistry : IAsyncDisposable
                 if (host.Routes.IsEmpty)
                 {
                     _hosts.Remove(key);
-                    toStop = host;
+                    try
+                    {
+                        await host.App.StopAsync(ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await host.App.DisposeAsync().ConfigureAwait(false);
+                    }
                 }
             }
         }
         finally
         {
             _lock.Release();
-        }
-
-        if (toStop != null)
-        {
-            try
-            {
-                await toStop.App.StopAsync(ct).ConfigureAwait(false);
-                await toStop.App.DisposeAsync().ConfigureAwait(false);
-            }
-            catch
-            {
-                // Ignore host shutdown errors.
-            }
         }
     }
 
@@ -141,7 +133,15 @@ public sealed class HttpServerRegistry : IAsyncDisposable
             await context.Response.WriteAsync(pathMatched ? "Method Not Allowed" : "Not Found").ConfigureAwait(false);
         });
 
-        await app.StartAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await app.StartAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await app.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
         return host;
     }
 
@@ -164,9 +164,12 @@ public sealed class HttpServerRegistry : IAsyncDisposable
             try
             {
                 await host.App.StopAsync().ConfigureAwait(false);
-                await host.App.DisposeAsync().ConfigureAwait(false);
             }
             catch { }
+            finally
+            {
+                await host.App.DisposeAsync().ConfigureAwait(false);
+            }
         }
 
         _lock.Dispose();

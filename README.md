@@ -275,3 +275,15 @@ sc.exe delete IoTForwarder
 1. **配置保存提示“检测到自环转发”**：目标地址与同一条规则的监听端口形成了回环（如 `0.0.0.0:16000 -> 127.0.0.1:16000`），请修改目标端口或目标主机 IP。
 2. **Linux 下访问不到 Web 页面**：默认 `webUi.listenIp` 为 `127.0.0.1`（仅本机可访问）。远程访问需改为 `0.0.0.0`、配置 `accessToken`，并放行防火墙端口（如 `ufw allow 16099/tcp`）。
 3. **高并发压测优化**：建议在 `config.json` 中关闭 `logging.logPayload = false`，并根据吞吐适当调大目标的 `queueCapacity`（如 `1024`）。
+
+---
+
+## 八、构建与打包
+
+在 Windows PowerShell 7 中运行以下命令，可生成 Windows 与 Linux x64 自包含单文件发布包及 SHA-256 校验文件。
+
+```powershell
+./scripts/Publish.ps1
+```
+
+默认产物位于 `publish/v1.0.1/`。只构建一个平台可指定 `-Runtime win-x64` 或 `-Runtime linux-x64`。自定义产物目录可使用 `-OutputDirectory`。Linux 包为 `.tar.gz`，保留主程序可执行权限。
