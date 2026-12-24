@@ -115,9 +115,11 @@ app.Use(async (context, next) =>
     await next();
 });
 
-var embeddedHtml = LoadEmbeddedIndexHtml();
-
-app.MapGet("/", () => Results.Content(embeddedHtml, "text/html; charset=utf-8"));
+MapResource("/", "index.html", "text/html");
+MapResource("/styles.css", "styles.css", "text/css");
+MapResource("/app.js", "app.js", "text/javascript");
+MapResource("/editor.js", "editor.js", "text/javascript");
+MapResource("/visuals.js", "visuals.js", "text/javascript");
 
 app.MapGet("/api/status", (ForwardEngine engine) =>
 {
@@ -205,6 +207,8 @@ app.MapDelete("/api/logs", (LogHub logs) =>
     return Results.Ok(new { ok = true });
 });
 
+// SSE requires one data line per event. The config file serializer indents JSON.
+var streamJson = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 app.MapGet("/api/logs/stream", async (HttpContext ctx, LogHub logs) =>
 {
     ctx.Response.Headers.ContentType = "text/event-stream; charset=utf-8";
@@ -214,9 +218,10 @@ app.MapGet("/api/logs/stream", async (HttpContext ctx, LogHub logs) =>
     var (subId, reader) = logs.Subscribe();
     try
     {
+        await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
         await foreach (var entry in reader.ReadAllAsync(ctx.RequestAborted))
         {
-            var json = JsonSerializer.Serialize(entry, ConfigStore.JsonOptions);
+            var json = JsonSerializer.Serialize(entry, streamJson);
             await ctx.Response.WriteAsync($"data: {json}\n\n", ctx.RequestAborted);
             await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
         }
@@ -237,23 +242,14 @@ Console.WriteLine($"[IoTForwarder] 配置文件路径：{configStore.ConfigPath}
 
 await app.RunAsync();
 
-static string LoadEmbeddedIndexHtml()
+void MapResource(string route, string file, string contentType)
 {
     var asm = Assembly.GetExecutingAssembly();
-    using var stream = asm.GetManifestResourceStream("IoTForwarder.wwwroot.index.html");
-    if (stream != null)
-    {
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        return reader.ReadToEnd();
-    }
-
-    var localFile = Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html");
-    if (File.Exists(localFile))
-    {
-        return File.ReadAllText(localFile, Encoding.UTF8);
-    }
-
-    return "<html><body><h2>Web UI resource not found.</h2></body></html>";
+    using var stream = asm.GetManifestResourceStream($"IoTForwarder.wwwroot.{file}")
+        ?? throw new FileNotFoundException($"Missing Web UI resource: {file}");
+    using var reader = new StreamReader(stream, Encoding.UTF8);
+    var content = reader.ReadToEnd();
+    app.MapGet(route, () => Results.Content(content, contentType, Encoding.UTF8));
 }
 
 static List<string> GetLocalIpv4Addresses()
